@@ -568,6 +568,15 @@ func _ready() -> void :
 	if OS.has_environment("SHOT"):
 		if OS.has_environment("MENU"):
 			_show_menu()
+			if OS.has_environment("DIAGOPEN"):
+				_open_diag_panel()
+				await get_tree().create_timer(float(OS.get_environment("SHOTWAIT")) if OS.has_environment("SHOTWAIT") else 3.0).timeout
+				await RenderingServer.frame_post_draw
+				var dimg := get_viewport().get_texture().get_image()
+				dimg.save_png("user://pick.png")
+				print("DIAG_SAVED ", ProjectSettings.globalize_path("user://pick.png"))
+				get_tree().quit()
+				return
 			_shot_mode()
 			return
 
@@ -669,10 +678,45 @@ func _ready() -> void :
 			map_lon = 0.0
 			map_size_m = 1400.0
 		await _gen_city_osm(cache1)
-		var cands := _pick_candidates()
+		var cands: Array = []
+		if OS.has_environment("HQNEAR"):
+			var hp: PackedStringArray = str(OS.get_environment("HQNEAR")).split(",")
+			var hx: float = float(hp[0])
+			var hz: float = float(hp[1])
+			var hbest: float = 99999.0
+			var hb: Dictionary = {}
+			for bb0 in buildings:
+				if float(bb0["rad"]) < 2.6:
+					continue
+				var hd0: float = Vector2(float(bb0["pos"].x) - hx, float(bb0["pos"].z) - hz).length()
+				if hd0 < hbest:
+					hbest = hd0
+					hb = bb0
+			if not hb.is_empty():
+				cands = [hb]
+		else:
+			cands = _pick_candidates()
 		if cands.size() > 0:
 			_choose_hq(cands[0])
 		_set_phase("day")
+		if OS.has_environment("GODMODE"):
+			camp_hp = 1.0e9
+		if OS.has_environment("FAST3X"):
+			time_scale = 3.0
+			_speed_refresh()
+		if OS.has_environment("OPENBLD"):
+			var ob0: Dictionary = {}
+			var obd := 9999.0
+			for bb1 in buildings:
+				if float(bb1.get("rad", 0.0)) < 3.0 or float(bb1.get("stock", 0.0)) <= 0.0:
+					continue
+				var d1: float = Vector2(float(bb1["pos"].x) - camp_pos.x, float(bb1["pos"].z) - camp_pos.z).length()
+				if d1 < obd:
+					obd = d1
+					ob0 = bb1
+			if not ob0.is_empty():
+				_open_bld(ob0)
+				print("OPENBLD id=", int(ob0.get("id", -1)), " dist=", snappedf(obd, 0.1))
 		if OS.has_environment("WALLSCAN"):
 			# 找"横贯全图的长墙"：逐行统计连续阻挡，报最长的几条
 			var best: Array = []
@@ -5541,6 +5585,7 @@ func _nav_water_init() -> void :
 
 func _nav_rebuild() -> void :
 	var _rt: int = _perf_begin()
+	_nav_comp_cache.clear()
 	_nav_rebuild_body()
 	_perf_end("nav.rebuild", _rt)
 	if OS.has_environment("NAVDBG"):
@@ -6615,17 +6660,49 @@ func _pick_candidates() -> Array:
 	# 先在近处找，找不到就把搜索半径往外放，直到找到足够多贴着大路网的楼。
 	if nav_dirty or nav_bits.size() != nav_n * nav_n:
 		_nav_rebuild()
+	# 先把楼按 24m 的格子分桶，算"离最近的楼多远"时只查附近 9 格，
+	# 原来是 3929×3929 的全量双循环，手机上光选总部就要卡好几分钟
+	var bgrid := {}
+	for ob0 in buildings:
+		var bk := Vector2i(int(floor(float(ob0["pos"].x) / 24.0)), int(floor(float(ob0["pos"].z) / 24.0)))
+		if not bgrid.has(bk):
+			bgrid[bk] = []
+		(bgrid[bk] as Array).append(ob0)
 	var best: Array = []
 	for rr in [26.0, 45.0, 70.0, 105.0, 150.0]:
-		best = _pick_candidates_r(rr)
+		best = _pick_candidates_r(rr, bgrid)
 		if best.size() >= 4:
 			break
 	if best.is_empty():
-		best = _pick_candidates_r(160.0)
+		best = _pick_candidates_r(160.0, bgrid)
 	return best
 
 
-func _pick_candidates_r(maxr: float) -> Array:
+func _bld_gap_near(bgrid: Dictionary, b: Dictionary) -> float:
+	var cx := int(floor(float(b["pos"].x) / 24.0))
+	var cz := int(floor(float(b["pos"].z) / 24.0))
+	var best := 999.0
+	for r in range(0, 4):
+		for dx in range(-r, r + 1):
+			for dz in range(-r, r + 1):
+				if maxi(absi(dx), absi(dz)) != r:
+					continue
+				var arrv: Variant = bgrid.get(Vector2i(cx + dx, cz + dz), null)
+				if arrv == null:
+					continue
+				for ob in (arrv as Array):
+					if ob == b:
+						continue
+					var dd: float = Vector2(float(ob["pos"].x) - float(b["pos"].x), float(ob["pos"].z) - float(b["pos"].z)).length() - float(ob["rad"])
+					if dd < best:
+						best = dd
+		# 已经找到很近的邻居就不用再往外翻（再远的也不可能更近）
+		if best < float(r) * 24.0 - 10.0:
+			break
+	return best
+
+
+func _pick_candidates_r(maxr: float, bgrid: Dictionary) -> Array:
 	var scored: Array = []
 	for b in buildings:
 		var rad: float = float(b["rad"])
@@ -6646,11 +6723,7 @@ func _pick_candidates_r(maxr: float) -> Array:
 		if comp_sz < 1500 and maxr < 150.0:
 			# 还没放开半径时，先只收"贴着大路网"的楼；放开半径后在剩下所有楼里按连通区排
 			continue
-		var near := 999.0
-		for ob in buildings:
-			if ob == b:
-				continue
-			near = min(near, Vector2(ob["pos"].x - b["pos"].x, ob["pos"].z - b["pos"].z).length() - float(ob["rad"]))
+		var near: float = _bld_gap_near(bgrid, b)
 		scored.append({"b": b, "score": near - d0 * 0.15, "comp": comp_sz})
 	if OS.get_environment("NAVCOARSE") != "":
 		for t in range(mini(6, scored.size())):
@@ -6875,6 +6948,13 @@ func _fill_circle(img: Image, c: Vector2, r: float, col: Color) -> void :
 
 
 func _bld_thumbnail(b: Dictionary) -> ImageTexture:
+	# 同一栋楼、库存/状态没变就复用同一张纹理，不能每次刷新都新建
+	var k_thumb: String = "%s|%d|%s|%s|%s|%s" % [
+		str(b.get("id", -1)), int(round(float(b.get("stock", 0.0)))),
+		str(b.get("role", "")), str(bool(b.get("breached", false))),
+		str(b.get("wall_col", "")), str(b.get("roof_col", ""))]
+	if bld_thumb_cache.has(k_thumb):
+		return bld_thumb_cache[k_thumb]
 	var w := 280
 	var h := 172
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -6919,7 +6999,13 @@ func _bld_thumbnail(b: Dictionary) -> ImageTexture:
 			img.fill_rect(Rect2(wx, wy, 8, 6), win_col)
 
 	img.fill_rect(Rect2(fx0, fy1, fx1 - fx0, 2), wall.darkened(0.4))
-	return ImageTexture.create_from_image(img)
+	var tex_thumb := ImageTexture.create_from_image(img)
+	bld_thumb_cache[k_thumb] = tex_thumb
+	bld_thumb_order.append(k_thumb)
+	while bld_thumb_order.size() > 30:
+		var oldk: String = bld_thumb_order.pop_front()
+		bld_thumb_cache.erase(oldk)
+	return tex_thumb
 
 
 func _resource_icon_texture(kind: String, col: Color) -> ImageTexture:
@@ -7081,6 +7167,14 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.34", "items": [
+		"修「玩一会闪退」：建筑详情面板原来每帧都在重建 280x172 的缩略图纹理（每秒 60 张纹理创建/销毁），手机上几分钟就把显存/驱动拖崩。现在面板只在内容真的变了才刷新，缩略图按建筑缓存复用", 
+		"顶栏 / 任务栏 / 建筑面板从每帧刷新改成 5Hz，不再每帧遍历全场 3900 栋楼", 
+		"选总部的候选计算从 3900×3900 全量双循环改成 24m 网格分桶查邻居，连通区大小也按格缓存，手机上不再卡几分钟", 
+		"联机镜像兜底：世界节点失效时不再往空世界挂节点，对方设施镜像上限 600 个；丧尸镜像释放时同步清掉映射表，避免越积越多的空壳", 
+		"雾同步每 0.5 秒最多发 600 格，剩下的下一拍继续，避免一次塞进超大 RPC", 
+		"新增「设置 → 其他 → 诊断日志」：内含版本、内存、节点数、帧率和崩溃前最后一次心跳，闪退后再看一眼就知道卡在哪", 
+	]}, 
 	{"v": "8.33", "items": [
 		"对方标识尺寸重做：本地方块卡选中时是 0.030、平时 0.0218，上一版按 0.5 缩太小（实际只有三成多），现在按 0.68 缩放，看着正好是自己的一半，边框和人形也提亮了，远看也认得出", 
 		"联机全流程排查修复：丧尸镜像清理（房主那边没了的丧尸不会在客户端留幽灵）、雾只发新探明格子、搜刮锁顺序、进楼占用检查、对方营地/建筑归属、开局计时重置等", 
@@ -8409,10 +8503,114 @@ func _settings_page_control() -> void :
 func _settings_page_other() -> void :
 	var sv := settings_list
 	sv.add_child(_settings_head("其他"))
+	sv.add_child(_big_btn("诊断日志（卡死/闪退后看这里）", func(): _open_diag_panel()))
 	sv.add_child(_big_btn("重置存档", func(): _reset_all_worlds()))
 	btn_settings_menu = _big_btn("返回主菜单", func(): _back_to_menu())
 	sv.add_child(btn_settings_menu)
 	btn_settings_menu.visible = settings_from != "menu"
+
+
+var diag_panel: Control
+var diag_text: Label
+var diag_beat_t := 0.0
+
+
+func _diag_beat() -> void:
+	# 每 5 秒把"当前在哪、内存多少、联机角色"写进 user://diag.txt。
+	# 万一下次还是闪退，打开 设置→其他→诊断日志 就能看到崩溃前最后的状态。
+	var f := FileAccess.open("user://diag.txt", FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string("phase=%s day=%d role=%d nodes=%d obj=%d mem=%.1fMB zombies=%d surv=%d struct=%d remoteU=%d remoteS=%d\n" % [
+		phase, day, lan_role,
+		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+		int(Performance.get_monitor(Performance.OBJECT_COUNT)),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		zombies.size(), survivors.size(), structures.size(),
+		remote_units.size(), remote_structs.size()])
+	f.close()
+
+
+func _open_diag_panel() -> void:
+	if diag_panel == null or not is_instance_valid(diag_panel):
+		diag_panel = Control.new()
+		diag_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		ui_root.add_child(diag_panel)
+		var bg := ColorRect.new()
+		bg.color = Color(0.03, 0.05, 0.06, 0.94)
+		bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		diag_panel.add_child(bg)
+		var box := PanelContainer.new()
+		box.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+		box.offset_left = -520
+		box.offset_right = 520
+		box.offset_top = -330
+		box.offset_bottom = 330
+		box.add_theme_stylebox_override("panel", _panel_style(0.97))
+		diag_panel.add_child(box)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 8)
+		box.add_child(v)
+		var hr := HBoxContainer.new()
+		v.add_child(hr)
+		var t := Label.new()
+		t.text = "诊断日志"
+		t.add_theme_font_size_override("font_size", 22)
+		t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hr.add_child(t)
+		hr.add_child(_small_btn("✕", func(): diag_panel.visible = false, 44, 34))
+		var sc := ScrollContainer.new()
+		sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		v.add_child(sc)
+		diag_text = Label.new()
+		diag_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		diag_text.custom_minimum_size = Vector2(980, 0)
+		diag_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		diag_text.add_theme_font_size_override("font_size", 15)
+		diag_text.add_theme_color_override("font_color", Color(0.78, 0.82, 0.8))
+		sc.add_child(diag_text)
+		var btn_row := HBoxContainer.new()
+		btn_row.add_theme_constant_override("separation", 8)
+		v.add_child(btn_row)
+		btn_row.add_child(_big_btn("刷新", func(): _fill_diag_text()))
+		btn_row.add_child(_big_btn("关闭", func(): diag_panel.visible = false))
+	_fill_diag_text()
+	diag_panel.visible = true
+	diag_panel.move_to_front()
+
+
+func _fill_diag_text() -> void:
+	if diag_text == null:
+		return
+	var out := ""
+	out += "版本：%s   阶段：%s   天数：%d   联机角色：%d\n" % [str(ProjectSettings.get_setting("application/config/version", "")), phase, day, lan_role]
+	out += "节点：%d   对象：%d   内存：%.1fMB   帧率：%d\n" % [
+		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+		int(Performance.get_monitor(Performance.OBJECT_COUNT)),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		int(Engine.get_frames_per_second())]
+	out += "丧尸：%d   幸存者：%d   建筑：%d   对方单位：%d   对方设施：%d\n" % [zombies.size(), survivors.size(), buildings.size(), remote_units.size(), remote_structs.size()]
+	out += "—— 上次运行的心跳（若闪退，最后一行就是崩溃前状态）——\n"
+	for path in ["user://diag.txt"]:
+		if FileAccess.file_exists(path):
+			var f := FileAccess.open(path, FileAccess.READ)
+			if f != null:
+				out += f.get_as_text()
+				f.close()
+	out += "—— 引擎日志尾部 ——\n"
+	var lp := "user://logs/godot.log"
+	if FileAccess.file_exists(lp):
+		var f2 := FileAccess.open(lp, FileAccess.READ)
+		if f2 != null:
+			var txt2 := f2.get_as_text()
+			f2.close()
+			var lines := txt2.split("\n")
+			var start := maxi(0, lines.size() - 40)
+			for i in range(start, lines.size()):
+				out += str(lines[i]) + "\n"
+	else:
+		out += "（没有找到 godot.log）\n"
+	diag_text.text = out
 
 
 func _open_settings() -> void :
@@ -9643,6 +9841,8 @@ func _purge_world() -> void :
 	for z in zombies:
 		_detach_free(z.get("n"))
 	zombies.clear()
+	if _lan_zmap.size() > 0:
+		_lan_zmap.clear()
 	for t in towers:
 		_detach_free(t.get("node"))
 	towers.clear()
@@ -10570,10 +10770,31 @@ func _bld_outside_point(b: Dictionary, from_pos: Vector3) -> Vector3:
 	d = d.normalized()
 	return Vector3(bp.x + d.x * rad, 0.0, bp.z + d.y * rad)
 
-func _refresh_bld_panel() -> void :
+func _bld_panel_sig() -> String:
+	if focus_bld.is_empty():
+		return ""
+	return "%s|%.0f|%d|%s|%.0f|%s|%d|%s|%d|%.0f|%.0f" % [
+		str(focus_bld.get("id", -1)), float(focus_bld.get("stock", 0.0)),
+		int(focus_bld.get("workers", 0)), str(focus_bld.get("role", "")),
+		float(focus_bld.get("demo", 0.0)), str(bool(focus_bld.get("breached", false))),
+		int(focus_bld.get("squad_in", 0)), str(bld_ro),
+		int(focus_bld.get("prio", 1)), float(focus_bld.get("rad", 5.0)),
+		float(focus_bld.get("h", 10.0))]
+
+
+func _refresh_bld_panel(force := false) -> void :
 	if focus_bld.is_empty():
 		bld_panel.visible = false
+		bld_panel_sig = ""
 		return
+	# 这个函数原来被 _process 每帧调用：每帧都重新生成 280x172 的缩略图纹理、
+	# 把物资格子全部删掉重建。手机上等于每秒创建/销毁 60 张纹理，
+	# 玩几分钟就会把显存/驱动拖崩（这就是"玩一会闪退"的元凶）。
+	# 现在只有面板里真正显示的东西变了才重建。
+	var sig_now := _bld_panel_sig()
+	if not force and sig_now == bld_panel_sig and bld_panel.visible:
+		return
+	bld_panel_sig = sig_now
 	_panel_show(bld_panel)
 	var sm: float = float(focus_bld["stock_max"])
 	var stock: float = float(focus_bld["stock"])
@@ -12329,6 +12550,14 @@ func _spawn_zombie(pos: Vector3, kind := "walker") -> void :
 var _perf_on := OS.has_environment("PERF")
 var _perf_acc := {}
 var _perf_frames := 0
+var _memlog_t := 0.0
+var _nav_comp_cache: Dictionary = {}
+var _mark_tex_cache: Dictionary = {}
+var _car_tex_cache: Dictionary = {}
+var _ui_tick_t := 0.0
+var bld_panel_sig := ""
+var bld_thumb_cache: Dictionary = {}
+var bld_thumb_order: Array = []
 var _perf_t0 := 0
 
 func _perf_begin() -> int:
@@ -12434,6 +12663,17 @@ func _process(delta: float) -> void :
 	_vehicles_tick(dt); _perf_end("veh", _pt); _pt = _perf_begin()
 	_dogs_tick(dt); _perf_end("dog", _pt); _pt = _perf_begin()
 	_survivors_tick(dt, delta); _perf_end("surv", _pt)
+	if OS.has_environment("MEMLOG"):
+		_memlog_t += delta
+		if _memlog_t >= 30.0:
+			_memlog_t = 0.0
+			print("MEMLOG t=%ds static=%.1fMB obj=%d node=%d orphan=%d z=%d surv=%d struct=%d bld=%d" % [
+				int(Time.get_ticks_msec() / 1000),
+				Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+				int(Performance.get_monitor(Performance.OBJECT_COUNT)),
+				int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+				int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)),
+				zombies.size(), survivors.size(), structures.size(), buildings.size()])
 	if groan_cd > 0.0:
 		groan_cd -= delta
 	if _perf_on:
@@ -12448,10 +12688,19 @@ func _process(delta: float) -> void :
 		lbl_tip.modulate = Color(1, 1, 1, clamp(toast_t / 0.8, 0.0, 1.0))
 
 	_dynres_tick(delta)
-	_update_ui()
-	_update_tasks()
-	if not focus_bld.is_empty():
-		_refresh_bld_panel()
+	# 顶栏/任务/建筑面板都按 5Hz 刷新就够了；原来每帧刷，
+	# 手机上等于每帧遍历 3900 栋楼 + 重建面板纹理，白白烧 CPU/显存
+	_ui_tick_t += delta
+	diag_beat_t += delta
+	if diag_beat_t >= 10.0:
+		diag_beat_t = 0.0
+		_diag_beat()
+	if _ui_tick_t >= 0.2:
+		_ui_tick_t = 0.0
+		_update_ui()
+		_update_tasks()
+		if not focus_bld.is_empty():
+			_refresh_bld_panel()
 	if _lan_is():
 		_lan_remote_icon_tick(delta)
 		lan_snap_t += delta
@@ -15059,6 +15308,10 @@ func _mark_type_icon(bn: Node3D, key: String, extra_top := 0.0) -> void :
 
 
 func _marker_texture(col: Color) -> ImageTexture:
+	# 同色卡片纹理只做一次；以前每选一栋楼就重画一张 128x128
+	var k_mk: String = "%.2f_%.2f_%.2f" % [col.r, col.g, col.b]
+	if _mark_tex_cache.has(k_mk):
+		return _mark_tex_cache[k_mk]
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 
@@ -15091,10 +15344,15 @@ func _marker_texture(col: Color) -> ImageTexture:
 	_seg_paint(img, Vector2(61.5, 43), Vector2(82, 36), 4.4, person)
 	_seg_paint(img, Vector2(59, 68), Vector2(39, 103), 5.6, person)
 	_seg_paint(img, Vector2(60.5, 68), Vector2(84, 100), 5.6, person)
-	return ImageTexture.create_from_image(img)
+	var mk_tex := ImageTexture.create_from_image(img)
+	_mark_tex_cache[k_mk] = mk_tex
+	return mk_tex
 
 
 func _car_marker_texture(col: Color) -> ImageTexture:
+	var k_mk: String = "%.2f_%.2f_%.2f" % [col.r, col.g, col.b]
+	if _car_tex_cache.has(k_mk):
+		return _car_tex_cache[k_mk]
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	var half := 58.0
@@ -15118,7 +15376,9 @@ func _car_marker_texture(col: Color) -> ImageTexture:
 	_seg_paint(img, Vector2(42, 49), Vector2(86, 49), 12.0, carc)
 	_disc_paint(img, Vector2(37, 87), 9.6, Color(0.1, 0.1, 0.12, 1))
 	_disc_paint(img, Vector2(91, 87), 9.6, Color(0.1, 0.1, 0.12, 1))
-	return ImageTexture.create_from_image(img)
+	var car_tex := ImageTexture.create_from_image(img)
+	_car_tex_cache[k_mk] = car_tex
+	return car_tex
 
 func _white_frame_texture() -> ImageTexture:
 	var s := 140
@@ -18891,9 +19151,13 @@ func _nav_nearest_free(c: Vector2i, rad: int = 16) -> Vector2i:
 
 func _nav_comp_size_at(c0: Vector2i) -> int:
 	# 从某格出发能走到的连通区有多大片（用来判断营地是不是被围在死院子里）
+	# 同一片连通区结果是一样的，按起始格缓存，选总部时 3900 栋楼不用各算一遍 BFS
 	var n: int = nav_n
 	if nav_bits.size() != n * n:
 		return 0
+	var ck0: int = c0.y * n + c0.x
+	if _nav_comp_cache.has(ck0):
+		return int(_nav_comp_cache[ck0])
 	var seen := PackedByteArray()
 	seen.resize(n * n)
 	seen.fill(0)
@@ -18908,6 +19172,7 @@ func _nav_comp_size_at(c0: Vector2i) -> int:
 		var cur: int = q[head]
 		head += 1
 		if head > 6000:
+			_nav_comp_cache[ck0] = 6000
 			return 6000
 		var cx: int = cur % n
 		var cz: int = cur / n
@@ -18926,6 +19191,7 @@ func _nav_comp_size_at(c0: Vector2i) -> int:
 					continue
 				seen[ni] = 1
 				q.append(ni)
+	_nav_comp_cache[ck0] = q.size()
 	return q.size()
 
 
@@ -20098,6 +20364,10 @@ func _lan_send_fog() -> void :
 		if bool(fog_known[i]) and lan_fog_last[i] == 0:
 			lan_fog_last[i] = 1
 			changed.append(i)
+			# 一次最多送 600 格，剩下的下一拍自动接着送：
+			# 开局贴脸扫描时可能有几千格同时点亮，一个超大 RPC 在手机上容易把包撑爆
+			if changed.size() >= 600:
+				break
 	if changed.is_empty():
 		return
 	net_fog_delta.rpc_id(pid, changed)
@@ -20568,6 +20838,10 @@ func _lan_drop_remote_all() -> void:
 
 func _lan_apply_remote() -> void:
 	# 世界重建 / 换地图会把镜像节点一起清掉，这里每次都自检重建，否则会"什么都看不到"
+	if world_root == null or not is_instance_valid(world_root):
+		return
+	if not is_inside_tree():
+		return
 	var root_ok: bool = remote_root != null and is_instance_valid(remote_root) and remote_root.get_parent() == world_root
 	if not root_ok:
 		_lan_drop_remote_all()
@@ -20601,6 +20875,10 @@ func _lan_apply_remote() -> void:
 		if d.size() > 4:
 			n.set_meta("ruid", int(d[4]))
 	var ss: Array = remote.get("s", [])
+	# 对方设施镜像最多 600 个（再多也不会有人真建那么多），防止异常快照把所有节点全建出来
+	var ss_cap: int = 600
+	if ss.size() > ss_cap:
+		ss = ss.slice(0, ss_cap)
 	var bad_s := false
 	for m5 in remote_structs:
 		if not is_instance_valid(m5) or m5.get_parent() != remote_root:
@@ -21746,6 +22024,10 @@ func _lan_z_kill(z: Dictionary) -> void:
 		_spawn_blood_stain((n as Node3D).position)
 		_sec_kill_add((n as Node3D).position)
 		(n as Node3D).queue_free()
+	z["n"] = null
+	var zk_id: int = int(z.get("zid", -1))
+	if zk_id >= 0 and _lan_zmap.has(zk_id) and _lan_zmap[zk_id] == z:
+		_lan_zmap.erase(zk_id)
 	zombies.erase(z)
 	var z_cd: float = float(z.get("cdmg", 0.0))
 	var z_hd: float = float(z.get("hdmg", 0.0))
@@ -21855,7 +22137,11 @@ func net_zsnap(zs: Array) -> void:
 			continue
 		if nowz - int(z2.get("seen_ms", nowz)) > 5000:
 			(n2 as Node3D).queue_free()
-			zombies.erase(z2)
+			z2["n"] = null
+			z2["dead"] = true
+			for zi2 in range(zombies.size() - 1, -1, -1):
+				if zombies[zi2] == z2:
+					zombies.remove_at(zi2)
 			_lan_zmap.erase(k)
 	if _lan_zrecv_n % 20 == 1:
 		print("LAN_Z recv n=", _lan_zrecv_n, " count=", zs.size())
