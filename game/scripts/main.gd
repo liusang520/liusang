@@ -546,6 +546,10 @@ func _ready() -> void :
 		if lr == "host":
 			_lan_ui_host()
 			_lan_map_use_cache()
+		elif lr == "client":
+			lan_role = 2
+			lan_status = "已进房，等房主发地图"
+			lan_host_map_ok = false
 		_lan_open_panel()
 	has_save = not _list_worlds().is_empty()
 	btn_continue.disabled = false
@@ -2957,6 +2961,8 @@ func _scatter_ground_props(parent: Node3D, seedv := 20261119) -> void :
 	var made := 0
 	while made < target and attempts < target * 14:
 		attempts += 1
+		if attempts % 260 == 0:
+			await get_tree().process_frame
 		var ang: float = prng.randf() * TAU
 		var rad: float = sqrt(prng.randf()) * 400.0
 		var p := Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
@@ -3024,6 +3030,8 @@ func _scatter_road_vehicles(seedv: int) -> void :
 	var made := 0
 	while made < target and attempts < target * 16:
 		attempts += 1
+		if attempts % 260 == 0:
+			await get_tree().process_frame
 		var ang: float = rr.randf() * TAU
 		var rad: float = sqrt(rr.randf()) * 385.0
 		var p := Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
@@ -3847,7 +3855,7 @@ func _gen_city_osm(json_path: String) -> void :
 	await get_tree().process_frame
 	_set_load_progress(0.92, "种植草木")
 	await get_tree().process_frame
-	_scatter_veg_osm(map_root, road_segs)
+	await _scatter_veg_osm(map_root, road_segs)
 	if OS.has_environment("DBGOSM"):
 		_dbg_tree(map_root, 0)
 		var rr := map_root.get_node_or_null("Roads")
@@ -3878,7 +3886,7 @@ func _gen_city_osm(json_path: String) -> void :
 					break
 		print("OSMDBG buildings=", buildings.size(), " land_aabb=", land_mi.mesh.get_aabb() if land_mi.mesh != null else AABB(), " water_zones=", water_zones.size(), " road_segs=", road_segs.size())
 	_set_load_progress(0.96, "布置街道设施")
-	_scatter_ground_props(map_root)
+	await _scatter_ground_props(map_root)
 	nav_dirty = true
 	_build_contact_ao(map_root)
 	_set_load_progress(1.0, "地图生成完成")
@@ -4748,11 +4756,11 @@ func _gen_seed_city(seed: int) -> void :
 	_nav_rebuild()
 	_set_load_progress(0.89, "生成寻路网格 …")
 	await get_tree().process_frame
-	_scatter_ground_props(world_root, seed + 101)
+	await _scatter_ground_props(world_root, seed + 101)
 	_scatter_vegetation(world_root, seed + 555)
 	_set_load_progress(0.95, "布置场景 …")
 	await get_tree().process_frame
-	_scatter_road_vehicles(seed + 202)
+	await _scatter_road_vehicles(seed + 202)
 	_set_load_progress(1.0, "完成")
 	_hide_loading()
 
@@ -4993,6 +5001,8 @@ func _scatter_veg_osm(parent: Node3D, segs: Array) -> void :
 	var tries := 0
 	while (gts.size() < 5200 or bts.size() < 900) and tries < 26000:
 		tries += 1
+		if tries % 1200 == 0:
+			await get_tree().process_frame
 		var ang2: float = rng2.randf_range(0.0, TAU)
 		var rr: float = sqrt(rng2.randf()) * lim
 		var q := Vector2(cos(ang2) * rr, sin(ang2) * rr)
@@ -5044,6 +5054,8 @@ func _scatter_veg_osm(parent: Node3D, segs: Array) -> void :
 	var step_i: int = 1 if segs.size() < 900 else 2
 	var si2 := 0
 	while si2 < segs.size():
+		if si2 % 400 == 0:
+			await get_tree().process_frame
 		var sg4: Array = segs[si2]
 		si2 += step_i
 		var a4: Vector2 = sg4[0]
@@ -7019,6 +7031,10 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.30", "items": [
+		"修「客户端生成到一半，房主看到对方离开了房间」：ENet 默认 30 秒没回包就判掉线，客户端拼 5MB 地图时主线程卡一阵就被误杀。现在把联机超时放宽到两分钟，并把植被/街道杂物这些大块生成拆成多帧出（期间照常收发心跳）", 
+		"掉线的判定和提示更准：真的断开才提示，生成慢不会再被当成离开房间", 
+	]},
 	{"v": "8.29", "items": [
 		"修「双方就绪后房主点开始，两边一起闪回主菜单」：开局的瞬间把主菜单 / 设置 / 存档面板一并关掉再进选总部，不再被主界面盖住", 
 		"远程视角 3D→2D 的转折点上调 150%（原来 156/208 米平视转俯视，现在 390/520 米），中远距离拉远也保持有体积的斜视城市", 
@@ -19812,8 +19828,25 @@ func _lan_close() -> void:
 	lan_pick_for_host = false
 	_lan_clear_remote()
 
+func _lan_relax_timeout() -> void:
+	var pp: ENetMultiplayerPeer = multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if pp == null:
+		return
+	var ids: Array = []
+	for pid in multiplayer.get_peers():
+		ids.append(int(pid))
+	if lan_role == 2:
+		ids.append(1)
+	for pid2 in ids:
+		var ep: ENetPacketPeer = pp.get_peer(int(pid2))
+		if ep != null:
+			# 默认 30 秒不回包就断线；另一端生成 5MB 地图时主线程会卡一阵，
+			# 手机/平板上很容易被误判成"对方离开了房间"。
+			ep.set_timeout(96, 5000, 120000)
+
 func _lan_on_peer_in(id: int) -> void:
 	lan_conn += 1
+	_lan_relax_timeout()
 	lan_status = "对方已接入，点「开始」同步地图"
 	print("LAN_PEER_IN ", id)
 	_lan_refresh_panel()
@@ -19830,6 +19863,7 @@ func _lan_on_peer_out(id: int) -> void:
 
 func _lan_on_joined() -> void:
 	print("LAN_JOINED")
+	_lan_relax_timeout()
 	lan_status = "已连上房主，等房主发地图"
 	net_hello.rpc_id(1, lan_name)
 	_lan_refresh_panel()
