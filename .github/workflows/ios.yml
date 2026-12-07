@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: 取代码
@@ -78,7 +78,7 @@ jobs:
             PROVISIONING_PROFILE_SPECIFIER="" \
             ONLY_ACTIVE_ARCH=NO \
             ARCHS=arm64 \
-            IPHONEOS_DEPLOYMENT_TARGET=14.0 \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
             build 2>&1 | tail -40
 
       - name: 修 Info.plist（中文名 + 双向横屏 + 最低版本）
@@ -96,7 +96,7 @@ jobs:
             $PB -c "Add :$k:0 string UIInterfaceOrientationLandscapeLeft" "$APP/Info.plist"
             $PB -c "Add :$k:1 string UIInterfaceOrientationLandscapeRight" "$APP/Info.plist"
           done
-          $PB -c 'Set :MinimumOSVersion 14.0' "$APP/Info.plist" || true
+          $PB -c 'Set :MinimumOSVersion 15.0' "$APP/Info.plist" || true
           echo "--- 关键字段"
           $PB -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           $PB -c 'Print :CFBundleDisplayName' "$APP/Info.plist"
