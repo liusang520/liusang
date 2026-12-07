@@ -168,6 +168,8 @@ var remote_root: Node3D
 var remote_units: Array = []
 var remote_structs: Array = []
 var remote_camp_mark: Node3D
+var remote_mark_tex: ImageTexture
+var remote_squad_marks: Array = []
 var remote_mat: StandardMaterial3D
 
 var cam: Camera3D
@@ -552,6 +554,9 @@ func _ready() -> void :
 		if lr == "host":
 			_lan_ui_host()
 			_lan_map_use_cache()
+		elif lr == "lobby":
+			lan_role = 0
+			lan_status = "输入房主 IP 加入，或者自己开一间"
 		elif lr == "client":
 			lan_role = 2
 			lan_status = "已进房，等房主发地图"
@@ -7057,6 +7062,12 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.32", "items": [
+		"修「对方的任何东西都不显示」：换地图 / 开局重建世界时，对方那套镜像节点被一起清掉了，但旧的句柄还留着，同步过来的数据全被跳过。现在每次同步都会自检、发现节点失效就整组重建，对方总能显示出来", 
+		"对方标识改成和自己一模一样的样子：同样的方块卡片 + 头顶字母，灰色、整体 50% 大小；小队按队伍聚合成一块标识，不会再一人冒一个点", 
+		"对方的防御塔 / 围墙 / 大门也在自己上方挂同款灰色小卡片，点模型能开只读面板", 
+		"联机界面的「房主 IP」输入框旁边加了最近 3 次连过的 IP，点一下直接填进输入框（下次启动还在）", 
+	]},
 	{"v": "8.31", "items": [
 		"队友的标识终于看得见了：小队胶囊、血条、头顶「对方」标签、防御塔/围墙/大门全部补上灰色模型，整体比自己的一方小一半，一眼能分出谁是谁", 
 		"之前对方的防御塔显示成一个方块、其它设施干脆没有模型——现在塔是带顶板和枪管的圆塔，围墙和大门按真实尺寸出块，营地范围环也缩小到一半", 
@@ -20471,12 +20482,44 @@ func _lm_open_spot() -> Vector2:
 					return p
 	return best
 
+func _lan_drop_remote_all() -> void:
+	for m in remote_units:
+		if is_instance_valid(m):
+			m.queue_free()
+	remote_units.clear()
+	for m2 in remote_structs:
+		if is_instance_valid(m2):
+			m2.queue_free()
+	remote_structs.clear()
+	remote_struct_key.clear()
+	for m3 in remote_squad_marks:
+		if is_instance_valid(m3):
+			m3.queue_free()
+	remote_squad_marks.clear()
+	if remote_camp_mark != null and is_instance_valid(remote_camp_mark):
+		remote_camp_mark.queue_free()
+	remote_camp_mark = null
+	remote_camp_key = ""
+
 func _lan_apply_remote() -> void:
-	if remote_root == null or not is_instance_valid(remote_root):
+	# 世界重建 / 换地图会把镜像节点一起清掉，这里每次都自检重建，否则会"什么都看不到"
+	var root_ok: bool = remote_root != null and is_instance_valid(remote_root) and remote_root.get_parent() == world_root
+	if not root_ok:
+		_lan_drop_remote_all()
 		remote_root = Node3D.new()
 		remote_root.name = "RemotePlayer"
 		world_root.add_child(remote_root)
 	var us: Array = remote.get("u", [])
+	var bad_u := false
+	for m in remote_units:
+		if not is_instance_valid(m) or m.get_parent() != remote_root:
+			bad_u = true
+			break
+	if bad_u:
+		for m4 in remote_units:
+			if is_instance_valid(m4):
+				m4.queue_free()
+		remote_units.clear()
 	while remote_units.size() < us.size():
 		remote_units.append(_lan_make_unit_mirror())
 	while remote_units.size() > us.size():
@@ -20488,27 +20531,22 @@ func _lan_apply_remote() -> void:
 		var n: Node3D = remote_units[i]
 		if not is_instance_valid(n):
 			continue
-		n.visible = true
 		n.position = Vector3(float(d[0]), 0, float(d[1]))
 		n.rotation.y = float(d[2])
 		if d.size() > 4:
 			n.set_meta("ruid", int(d[4]))
-		if d.size() >= 7:
-			var stv: String = str(d[5])
-			var hpv: float = float(d[6])
-			if n.has_meta("body"):
-				var bd: Variant = n.get_meta("body")
-				if bd is MeshInstance3D and is_instance_valid(bd):
-					(bd as MeshInstance3D).material_override = _lan_remote_mat()
-			if n.has_meta("bar"):
-				var bq: Variant = n.get_meta("bar")
-				if bq is MeshInstance3D and is_instance_valid(bq):
-					var sc: float = clampf(hpv / UNIT_HP, 0.03, 1.0)
-					(bq as Node3D).scale = Vector3(sc, 1.0, 1.0)
-					var mt: StandardMaterial3D = (bq as MeshInstance3D).material_override as StandardMaterial3D
-					if mt != null:
-						mt.albedo_color = Color(0.62, 0.63, 0.66) if sc > 0.45 else Color(0.88, 0.34, 0.22)
 	var ss: Array = remote.get("s", [])
+	var bad_s := false
+	for m5 in remote_structs:
+		if not is_instance_valid(m5) or m5.get_parent() != remote_root:
+			bad_s = true
+			break
+	if bad_s:
+		for m6 in remote_structs:
+			if is_instance_valid(m6):
+				m6.queue_free()
+		remote_structs.clear()
+		remote_struct_key.clear()
 	while remote_structs.size() < ss.size():
 		remote_structs.append(_lan_make_struct_mirror())
 	while remote_structs.size() > ss.size():
@@ -20520,14 +20558,43 @@ func _lan_apply_remote() -> void:
 		var n2: Node3D = remote_structs[i]
 		if not is_instance_valid(n2):
 			continue
-		n2.visible = true
 		n2.position = Vector3(float(d2[0]), 0, float(d2[1]))
 		n2.rotation.y = float(d2[2])
 		_lan_reshape_struct(n2, str(d2[3]), i)
+	# 对方小队：按小队聚合成方块标识（同款卡片，一半大小，灰色）
+	var groups := {}
+	for d3 in us:
+		var sid: int = int(d3[3]) if d3.size() > 3 else -1
+		if not groups.has(sid):
+			groups[sid] = {"n": 0, "x": 0.0, "z": 0.0}
+		var g: Dictionary = groups[sid]
+		g["n"] = int(g["n"]) + 1
+		g["x"] = float(g["x"]) + float(d3[0])
+		g["z"] = float(g["z"]) + float(d3[1])
+	var gkeys: Array = groups.keys()
+	gkeys.sort()
+	while remote_squad_marks.size() < gkeys.size():
+		remote_squad_marks.append(_lan_make_squad_mark())
+	while remote_squad_marks.size() > gkeys.size():
+		var em: Node3D = remote_squad_marks.pop_back()
+		if is_instance_valid(em):
+			em.queue_free()
+	for gi in range(gkeys.size()):
+		var mk: Node3D = remote_squad_marks[gi]
+		if not is_instance_valid(mk):
+			continue
+		var g2: Dictionary = groups[gkeys[gi]]
+		var cnt: float = maxf(1.0, float(g2["n"]))
+		mk.position = Vector3(float(g2["x"]) / cnt, 2.3, float(g2["z"]) / cnt)
+		var ltr: Label3D = mk.get_node_or_null("Letter") as Label3D
+		if ltr != null:
+			var sid2: int = int(gkeys[gi])
+			ltr.text = "对方" if sid2 < 0 else str(SQUAD_LETTERS[clampi(sid2, 0, SQUAD_LETTERS.size() - 1)])
 	var cp: Array = remote.get("c", [])
 	if cp.size() >= 2:
 		var kk := "%.1f|%.1f|%s" % [float(cp[0]), float(cp[1]), str(remote.get("n", ""))]
-		if kk != remote_camp_key:
+		var mark_ok: bool = remote_camp_mark != null and is_instance_valid(remote_camp_mark) and remote_camp_mark.get_parent() == remote_root
+		if kk != remote_camp_key or not mark_ok:
 			remote_camp_key = kk
 			remote["camp_pos"] = Vector2(float(cp[0]), float(cp[1]))
 			_lan_build_camp_mark()
@@ -20535,10 +20602,12 @@ func _lan_apply_remote() -> void:
 			var chp: float = float(cp[2]) if cp.size() >= 3 else 100.0
 			remote_camp_lbl.text = "%s  %d%%" % [str(remote.get("n", "对方营地")), int(clampf(chp, 0.0, 100.0))]
 	if OS.has_environment("LANMIRROR"):
-		print("LANMIRROR units=%d structs=%d rootvis=%s camt=%s camd=%.1f cam_size=%.1f" % [remote_units.size(), remote_structs.size(), str(remote_root.visible), str(cam_target), cam_dist, cam.size])
-		for u3 in remote_units:
-			if is_instance_valid(u3):
-				print("  U pos=", u3.global_position, " vis=", u3.visible)
+		var ltx := ""
+		for mk2 in remote_squad_marks:
+			if is_instance_valid(mk2):
+				var l2: Label3D = mk2.get_node_or_null("Letter") as Label3D
+				ltx += "[" + ("null" if l2 == null else l2.text) + "]"
+		print("LANMIRROR units=%d structs=%d squads=%d letters=%s rootvis=%s" % [remote_units.size(), remote_structs.size(), remote_squad_marks.size(), ltx, str(remote_root.visible)])
 
 func _lan_state_col(st_str: String, hp_v: float) -> Color:
 	if hp_v <= 12.0:
@@ -20579,49 +20648,86 @@ func _lan_remote_mat() -> StandardMaterial3D:
 	return m
 
 func _lan_make_unit_mirror() -> Node3D:
+	# 只当位置锚点用（对方的方块标识统一由 _lan_make_squad_mark 画）
 	var n := Node3D.new()
 	remote_root.add_child(n)
-	var body := MeshInstance3D.new()
-	var cm := CapsuleMesh.new()
-	cm.radius = 0.18
-	cm.height = 0.82
-	body.mesh = cm
-	body.position = Vector3(0, 0.42, 0)
-	body.material_override = _lan_remote_mat()
-	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	n.add_child(body)
-	n.set_meta("body", body)
-	var bar := MeshInstance3D.new()
-	var qm := QuadMesh.new()
-	qm.size = Vector2(0.40, 0.05)
-	bar.mesh = qm
-	var bm := StandardMaterial3D.new()
-	bm.albedo_color = Color(0.72, 0.74, 0.76)
-	bm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	bm.no_depth_test = true
-	bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	bar.material_override = bm
-	bar.position = Vector3(0, 1.22, 0)
-	n.add_child(bar)
-	n.set_meta("bar", bar)
+	return n
+
+func _lan_gray_mark_tex() -> ImageTexture:
+	if remote_mark_tex != null:
+		return remote_mark_tex
+	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var half := 58.0
+	var corner_r := 17.0
+	var thick := 4.0
+	var bg := Color(0.06, 0.065, 0.07, 0.95)
+	var tint := Color(0.34, 0.35, 0.37, 0.55)
+	var border := Color(0.66, 0.67, 0.70, 1.0)
+	for y in range(128):
+		for x in range(128):
+			var p := Vector2(float(x) - 63.5, float(y) - 63.5)
+			var q := Vector2(absf(p.x) - (half - corner_r), absf(p.y) - (half - corner_r))
+			var d: float = minf(maxf(q.x, q.y), 0.0) + Vector2(maxf(q.x, 0.0), maxf(q.y, 0.0)).length() - corner_r
+			if d <= 0.0 and d > -thick:
+				img.set_pixel(x, y, border)
+			elif d <= -thick:
+				if d > -(thick + 7.0):
+					img.set_pixel(x, y, tint)
+				else:
+					img.set_pixel(x, y, bg)
+			elif d < 4.0:
+				img.set_pixel(x, y, Color(0.66, 0.67, 0.70, clampf(1.0 - d / 4.0, 0.0, 1.0) * 0.30))
+	var person := Color(0.86, 0.87, 0.90, 1.0)
+	_disc_paint(img, Vector2(64, 26), 11.6, person)
+	_seg_paint(img, Vector2(61.5, 37), Vector2(59, 69), 7.2, person)
+	_seg_paint(img, Vector2(59, 43), Vector2(40, 54), 4.4, person)
+	_seg_paint(img, Vector2(61.5, 43), Vector2(82, 36), 4.4, person)
+	_seg_paint(img, Vector2(59, 68), Vector2(39, 103), 5.6, person)
+	_seg_paint(img, Vector2(60.5, 68), Vector2(84, 100), 5.6, person)
+	remote_mark_tex = ImageTexture.create_from_image(img)
+	return remote_mark_tex
+
+func _lan_make_squad_mark() -> Node3D:
+	var root := Node3D.new()
+	remote_root.add_child(root)
+	var card := Sprite3D.new()
+	card.name = "Card"
+	card.texture = _lan_gray_mark_tex()
+	card.pixel_size = 0.0109
+	card.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	card.no_depth_test = true
+	card.render_priority = 10
+	root.add_child(card)
 	var lb := Label3D.new()
-	lb.text = "对方"
+	lb.name = "Letter"
 	lb.font = load("res://fonts/cjk.otf")
-	lb.font_size = 30
-	lb.pixel_size = 0.0092
+	lb.font_size = 22
+	lb.pixel_size = 0.0162
 	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lb.no_depth_test = true
-	lb.modulate = Color(0.82, 0.83, 0.86)
-	lb.outline_size = 12
-	lb.outline_modulate = Color(0.05, 0.05, 0.06)
-	lb.position = Vector3(0, 1.58, 0)
-	n.add_child(lb)
-	return n
+	lb.render_priority = 11
+	lb.outline_size = 7
+	lb.outline_modulate = Color(0.04, 0.04, 0.05)
+	lb.modulate = Color(0.88, 0.89, 0.92)
+	lb.position = Vector3(0, 1.22, 0)
+	root.add_child(lb)
+	return root
 
 func _lan_make_struct_mirror() -> Node3D:
 	var n := Node3D.new()
 	remote_root.add_child(n)
 	return n
+
+func _lan_mark_h(kind: String) -> float:
+	if kind == "tower":
+		return 6.1
+	if kind == "gate":
+		return 3.9
+	if kind == "wall":
+		return 3.1
+	var sz0: Vector3 = GHOST_SIZES.get(kind, Vector3(2.0, 2.0, 2.0))
+	return sz0.y + 1.1
 
 func _lan_reshape_struct(n: Node3D, kind: String, idx: int) -> void:
 	if idx < remote_struct_key.size() and str(remote_struct_key[idx]) == kind and str(n.get_meta("k", "")) == kind:
@@ -20632,6 +20738,15 @@ func _lan_reshape_struct(n: Node3D, kind: String, idx: int) -> void:
 	n.set_meta("k", kind)
 	for ch in n.get_children():
 		ch.queue_free()
+	var mark := Sprite3D.new()
+	mark.name = "Mark"
+	mark.texture = _lan_gray_mark_tex()
+	mark.pixel_size = 0.0109
+	mark.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	mark.no_depth_test = true
+	mark.render_priority = 10
+	mark.position = Vector3(0, _lan_mark_h(kind), 0)
+	n.add_child(mark)
 	var mat := _lan_remote_mat()
 	if kind == "tower":
 		var cyl := CylinderMesh.new()
@@ -20698,6 +20813,14 @@ func _lan_build_camp_mark() -> void:
 	rm.emission = Color(0.028, 0.028, 0.032)
 	ring.material_override = rm
 	remote_camp_mark.add_child(ring)
+	var card := Sprite3D.new()
+	card.texture = _lan_gray_mark_tex()
+	card.pixel_size = 0.0109
+	card.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	card.no_depth_test = true
+	card.render_priority = 10
+	card.position = Vector3(0, 3.4, 0)
+	remote_camp_mark.add_child(card)
 	var lb := Label3D.new()
 	lb.text = str(remote.get("n", "对方营地"))
 	lb.font = load("res://fonts/cjk.otf")
@@ -20707,7 +20830,7 @@ func _lan_build_camp_mark() -> void:
 	lb.no_depth_test = true
 	lb.modulate = Color(0.74, 0.75, 0.77)
 	lb.outline_size = 10
-	lb.position = Vector3(0, 5.2, 0)
+	lb.position = Vector3(0, 4.5, 0)
 	remote_camp_mark.add_child(lb)
 	remote_camp_lbl = lb
 
@@ -20724,6 +20847,10 @@ func _lan_clear_remote() -> void:
 	if remote_camp_mark != null and is_instance_valid(remote_camp_mark):
 		remote_camp_mark.queue_free()
 	remote_camp_mark = null
+	for n3 in remote_squad_marks:
+		if is_instance_valid(n3):
+			n3.queue_free()
+	remote_squad_marks.clear()
 	remote_camp_key = ""
 	remote = {}
 
@@ -20732,6 +20859,8 @@ func _lan_clear_remote() -> void:
 var lan_panel: Control
 var lan_info: Label
 var lan_ip_edit: LineEdit
+var lan_hist_box: HBoxContainer
+var lan_ip_hist: Array = []
 
 func _lan_open_panel() -> void:
 	if lan_panel == null:
@@ -20810,9 +20939,16 @@ func _lan_build_panel() -> void:
 	ipc.add_child(il)
 	lan_ip_edit = LineEdit.new()
 	lan_ip_edit.placeholder_text = "例如 192.168.1.23"
-	lan_ip_edit.custom_minimum_size = Vector2(250, 40)
+	lan_ip_edit.custom_minimum_size = Vector2(196, 40)
 	lan_ip_edit.add_theme_font_size_override("font_size", 18)
 	ipc.add_child(lan_ip_edit)
+	# 最近 3 个连接过的 IP，点一下就填进去
+	var hb := HBoxContainer.new()
+	hb.name = "IpHist"
+	hb.add_theme_constant_override("separation", 6)
+	ipc.add_child(hb)
+	lan_hist_box = hb
+	_lan_hist_refresh()
 	lan_btn_host = _big_btn("创建房间（当房主）", _lan_ui_host)
 	vb.add_child(lan_btn_host)
 	lan_btn_join = _big_btn("用上面的 IP 加入房间", _lan_ui_join)
@@ -20989,7 +21125,60 @@ func _lan_ui_host() -> void:
 	if _lan_host():
 		_lan_refresh_panel()
 
+func _lan_hist_load() -> void:
+	var arr: Array = []
+	var f := FileAccess.open("user://lan_ip_hist.txt", FileAccess.READ)
+	if f != null:
+		while not f.eof_reached():
+			var ln := f.get_line().strip_edges()
+			if ln != "" and not arr.has(ln):
+				arr.append(ln)
+		f.close()
+	lan_ip_hist = arr
+
+func _lan_hist_save() -> void:
+	var f := FileAccess.open("user://lan_ip_hist.txt", FileAccess.WRITE)
+	if f == null:
+		return
+	for ip in lan_ip_hist:
+		f.store_line(str(ip))
+	f.close()
+
+func _lan_hist_add(ip: String) -> void:
+	var v := ip.strip_edges()
+	if v == "":
+		return
+	_lan_hist_load()
+	var arr: Array = [v]
+	for h in lan_ip_hist:
+		if str(h) != v:
+			arr.append(str(h))
+	while arr.size() > 3:
+		arr.pop_back()
+	lan_ip_hist = arr
+	_lan_hist_save()
+	_lan_hist_refresh()
+
+func _lan_hist_fill(ip: String) -> void:
+	if lan_ip_edit != null and is_instance_valid(lan_ip_edit):
+		lan_ip_edit.text = ip
+
+func _lan_hist_refresh() -> void:
+	if lan_hist_box == null or not is_instance_valid(lan_hist_box):
+		return
+	for c in lan_hist_box.get_children():
+		lan_hist_box.remove_child(c)
+		c.queue_free()
+	_lan_hist_load()
+	for i in range(mini(3, lan_ip_hist.size())):
+		var ip: String = str(lan_ip_hist[i])
+		var b := _small_btn(ip, Callable(self, "_lan_hist_fill").bind(ip), 104, 34)
+		b.add_theme_font_size_override("font_size", 12)
+		b.tooltip_text = "填这个 IP"
+		lan_hist_box.add_child(b)
+
 func _lan_ui_join() -> void:
+	_lan_hist_add(lan_ip_edit.text)
 	_lan_join(lan_ip_edit.text)
 	_lan_refresh_panel()
 
