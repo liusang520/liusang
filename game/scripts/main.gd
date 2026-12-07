@@ -137,6 +137,7 @@ var lan_send_total := 0
 var lan_send_i := 0
 var lan_map_tries := 0
 var lan_save_ms := 0
+var lan_fog_last := PackedByteArray()
 var bld_ro := false
 var ro_panel: PanelContainer
 var ro_title: Label
@@ -613,8 +614,26 @@ func _ready() -> void :
 					print("LANROB owned=", _lan_owned(nb), " dist=", nd, " workers=", nb.get("workers", 0))
 					_open_bld(nb)
 				cam_target = Vector3(sp.x + 0.8, 2.6, sp.y + 1.4)
-				cam_dist = 26.0
+				cam_dist = float(OS.get_environment("LANMIRRORZ")) if OS.has_environment("LANMIRRORZ") else 26.0
 				_update_camera()
+				if OS.has_environment("LANCMP"):
+					# 放一块"自己的"绿色方块卡做尺子，直接比对大小
+					var zdd: float = clampf(cam_dist / 34.0, 1.0, 12.0)
+					var lift0: float = clampf((cam_dist - 70.0) * 0.14, 0.0, 140.0)
+					var ownmark := _make_marker("A", Color(0.35, 0.95, 0.45))
+					ownmark.position = Vector3(sp.x - 18.0, 2.2 + lift0, sp.y - 16.0)
+					ownmark.scale = Vector3(zdd, zdd, zdd)
+					var ownmet := Label3D.new()
+					ownmet.text = "我的"
+					ownmet.font_size = 20
+					ownmet.pixel_size = 0.06
+					ownmet.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+					ownmet.no_depth_test = true
+					ownmet.position = Vector3(0, -0.9, 0)
+					ownmet.modulate = Color(0.6, 1.0, 0.7)
+					ownmark.add_child(ownmet)
+				_lan_remote_icon_tick(1.0)
+				_lan_remote_icon_tick(1.0)
 			await get_tree().create_timer(float(OS.get_environment("SHOTWAIT")) if OS.has_environment("SHOTWAIT") else 3.0).timeout
 			await RenderingServer.frame_post_draw
 			var im2 := get_viewport().get_texture().get_image()
@@ -7062,6 +7081,11 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.33", "items": [
+		"对方标识尺寸重做：本地方块卡选中时是 0.030、平时 0.0218，上一版按 0.5 缩太小（实际只有三成多），现在按 0.68 缩放，看着正好是自己的一半，边框和人形也提亮了，远看也认得出", 
+		"联机全流程排查修复：丧尸镜像清理（房主那边没了的丧尸不会在客户端留幽灵）、雾只发新探明格子、搜刮锁顺序、进楼占用检查、对方营地/建筑归属、开局计时重置等", 
+		"联机面板返回时主动断开连接，对方能立刻收到「房主离开」并回到联机界面", 
+	]}, 
 	{"v": "8.32", "items": [
 		"修「对方的任何东西都不显示」：换地图 / 开局重建世界时，对方那套镜像节点被一起清掉了，但旧的句柄还留着，同步过来的数据全被跳过。现在每次同步都会自检、发现节点失效就整组重建，对方总能显示出来", 
 		"对方标识改成和自己一模一样的样子：同样的方块卡片 + 头顶字母，灰色、整体 50% 大小；小队按队伍聚合成一块标识，不会再一人冒一个点", 
@@ -12429,6 +12453,7 @@ func _process(delta: float) -> void :
 	if not focus_bld.is_empty():
 		_refresh_bld_panel()
 	if _lan_is():
+		_lan_remote_icon_tick(delta)
 		lan_snap_t += delta
 		lan_zt += delta
 		lan_fog_t += delta
@@ -12967,6 +12992,13 @@ func _squad_enter(b: Dictionary) -> void :
 	if b["stock"] <= 0.0:
 		_toast("这栋楼已经被搬空了")
 		return
+	if b["busy"]:
+		_toast("已经有人在这栋楼里搜刮")
+		return
+	if _lan_blocked_bld(b):
+		return
+	if _lan_is() and _lan_peer_id() > 0:
+		net_lock.rpc_id(_lan_peer_id(), _lan_bid(b))
 
 	var bp: Vector3 = b["pos"]
 	var rad: float = float(b["rad"]) + 1.6
@@ -14134,14 +14166,14 @@ func _order_scavenge(b: Dictionary) -> void :
 		return
 	if _lan_blocked_bld(b):
 		return
-	if _lan_is() and _lan_peer_id() > 0:
-		net_lock.rpc_id(_lan_peer_id(), _lan_bid(b))
 	if b["cd"] > 0.0:
 		_toast("这栋楼刚被搜空，%d 秒后再来" % int(b["cd"]))
 		return
 	if b["busy"]:
 		_toast("已经有人在这栋楼里搜刮")
 		return
+	if _lan_is() and _lan_peer_id() > 0:
+		net_lock.rpc_id(_lan_peer_id(), _lan_bid(b))
 
 	var bp: Vector3 = b["pos"]
 	var rad: float = float(b["rad"]) + 1.6
@@ -19935,6 +19967,9 @@ func _lan_close() -> void:
 	lan_world_ready = false
 	lan_from_save = false
 	lan_pick_for_host = false
+	lan_save_ms = 0
+	lan_last_snap_ms = 0
+	lan_fog_last = PackedByteArray()
 	_lan_clear_remote()
 
 func _lan_relax_timeout(wide := true) -> void:
@@ -20016,6 +20051,19 @@ func net_hello(nm: String) -> void:
 	lan_status = nm + " 已进房，点「生成地图并发送」"
 	_lan_refresh_panel()
 
+@rpc("any_peer", "call_remote", "unreliable")
+func net_fog_delta(idxs: Array) -> void :
+	if not _lan_is():
+		return
+	for iv in idxs:
+		var i: int = int(iv)
+		if i < 0 or i >= fog_known.size():
+			continue
+		if not bool(fog_known[i]):
+			fog_known[i] = true
+			if fog_n > 0:
+				_fog_fill_cell(i % fog_n, i / fog_n)
+
 @rpc("any_peer", "call_remote", "reliable")
 func net_fog_share(data: PackedByteArray) -> void :
 	if not _lan_is():
@@ -20033,13 +20081,26 @@ func net_fog_share(data: PackedByteArray) -> void :
 func _lan_send_fog() -> void :
 	if fog_known.size() <= 0:
 		return
-	var b := PackedByteArray()
-	b.resize(fog_known.size())
-	for i in range(fog_known.size()):
-		b[i] = 1 if bool(fog_known[i]) else 0
 	var pid: int = _lan_peer_id()
-	if pid > 0:
-		net_fog_share.rpc_id(pid, b)
+	if pid <= 0:
+		return
+	# 第一次交换整张图，之后只发这半秒里新探明的格子（本来是每 0.5 秒灌一整张位图）
+	if lan_fog_last.size() != fog_known.size():
+		var full := PackedByteArray()
+		full.resize(fog_known.size())
+		for i in range(fog_known.size()):
+			full[i] = 1 if bool(fog_known[i]) else 0
+		lan_fog_last = full
+		net_fog_share.rpc_id(pid, full)
+		return
+	var changed: Array = []
+	for i in range(fog_known.size()):
+		if bool(fog_known[i]) and lan_fog_last[i] == 0:
+			lan_fog_last[i] = 1
+			changed.append(i)
+	if changed.is_empty():
+		return
+	net_fog_delta.rpc_id(pid, changed)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -20326,6 +20387,8 @@ func _lan_ui_start() -> void :
 
 func _lan_hide_panel_and_pick() -> void :
 	lan_status = ""
+	lan_save_ms = 0
+	lan_last_snap_ms = Time.get_ticks_msec()
 	if lan_panel != null and is_instance_valid(lan_panel):
 		lan_panel.visible = false
 	_show_menu_off()
@@ -20348,6 +20411,8 @@ func _lan_lift_hud() -> void :
 	_pick_hud(false)
 
 func _lan_start_no_pick() -> void:
+	lan_save_ms = 0
+	lan_last_snap_ms = Time.get_ticks_msec()
 	if lan_panel != null and is_instance_valid(lan_panel):
 		lan_panel.visible = false
 	_show_menu_off()
@@ -20387,7 +20452,7 @@ func net_start() -> void:
 func net_hq(x: float, z: float, nm: String) -> void:
 	if camp_pos != Vector3.ZERO and Vector2(x, z).distance_to(Vector2(camp_pos.x, camp_pos.z)) < 20.0:
 		_toast("两个营地离得太近了，建议重新选点")
-	remote["name"] = nm
+	remote["n"] = nm
 	remote["camp_pos"] = Vector2(x, z)
 	print("LAN_HQ_RECV ", x, ",", z)
 	_lan_build_camp_mark()
@@ -20585,7 +20650,11 @@ func _lan_apply_remote() -> void:
 			continue
 		var g2: Dictionary = groups[gkeys[gi]]
 		var cnt: float = maxf(1.0, float(g2["n"]))
-		mk.position = Vector3(float(g2["x"]) / cnt, 2.3, float(g2["z"]) / cnt)
+		var tx: float = float(g2["x"]) / cnt
+		var tz: float = float(g2["z"]) / cnt
+		mk.set_meta("tg", Vector2(tx, tz))
+		if mk.position.x == 0.0 and mk.position.z == 0.0:
+			mk.position = Vector3(tx, 2.2, tz)
 		var ltr: Label3D = mk.get_node_or_null("Letter") as Label3D
 		if ltr != null:
 			var sid2: int = int(gkeys[gi])
@@ -20608,6 +20677,37 @@ func _lan_apply_remote() -> void:
 				var l2: Label3D = mk2.get_node_or_null("Letter") as Label3D
 				ltx += "[" + ("null" if l2 == null else l2.text) + "]"
 		print("LANMIRROR units=%d structs=%d squads=%d letters=%s rootvis=%s" % [remote_units.size(), remote_structs.size(), remote_squad_marks.size(), ltx, str(remote_root.visible)])
+
+func _lan_remote_icon_tick(delta: float) -> void:
+	if remote_root == null or not is_instance_valid(remote_root):
+		return
+	var zd: float = clampf(cam_dist / 34.0, 1.0, 12.0)
+	# 本地方块卡实际可见尺寸是选中框 0.030（未选中 0.0218），
+	# 对方要"看着是自己的一半"，取 0.68 才能对上选中框的 1/2
+	var f: float = zd * 0.68
+	var lift: float = clampf((cam_dist - 70.0) * 0.14, 0.0, 140.0)
+	for mk in remote_squad_marks:
+		if not is_instance_valid(mk):
+			continue
+		mk.scale = Vector3.ONE * f
+		var tg: Vector2 = mk.get_meta("tg", Vector2(mk.position.x, mk.position.z))
+		var want := Vector3(tg.x, 2.2 + lift, tg.y)
+		mk.position = mk.position.lerp(want, minf(1.0, delta * 7.0))
+		var ltr: Label3D = mk.get_node_or_null("Letter") as Label3D
+		if ltr != null:
+			ltr.position.y = 2.6
+	for st in remote_structs:
+		if not is_instance_valid(st):
+			continue
+		var mk2: Node3D = st.get_node_or_null("Mark") as Node3D
+		if mk2 != null:
+			mk2.scale = Vector3.ONE * f
+			mk2.position.y = _lan_mark_h(str(st.get_meta("k", ""))) + lift * 0.6
+	if remote_camp_mark != null and is_instance_valid(remote_camp_mark):
+		var cc: Node3D = remote_camp_mark.get_node_or_null("CampCard") as Node3D
+		if cc != null:
+			cc.scale = Vector3.ONE * f
+			cc.position.y = 3.4 + lift * 0.6
 
 func _lan_state_col(st_str: String, hp_v: float) -> Color:
 	if hp_v <= 12.0:
@@ -20662,8 +20762,8 @@ func _lan_gray_mark_tex() -> ImageTexture:
 	var corner_r := 17.0
 	var thick := 4.0
 	var bg := Color(0.06, 0.065, 0.07, 0.95)
-	var tint := Color(0.34, 0.35, 0.37, 0.55)
-	var border := Color(0.66, 0.67, 0.70, 1.0)
+	var tint := Color(0.42, 0.43, 0.45, 0.50)
+	var border := Color(0.80, 0.81, 0.84, 1.0)
 	for y in range(128):
 		for x in range(128):
 			var p := Vector2(float(x) - 63.5, float(y) - 63.5)
@@ -20677,8 +20777,8 @@ func _lan_gray_mark_tex() -> ImageTexture:
 				else:
 					img.set_pixel(x, y, bg)
 			elif d < 4.0:
-				img.set_pixel(x, y, Color(0.66, 0.67, 0.70, clampf(1.0 - d / 4.0, 0.0, 1.0) * 0.30))
-	var person := Color(0.86, 0.87, 0.90, 1.0)
+				img.set_pixel(x, y, Color(0.80, 0.81, 0.84, clampf(1.0 - d / 4.0, 0.0, 1.0) * 0.30))
+	var person := Color(0.95, 0.96, 0.98, 1.0)
 	_disc_paint(img, Vector2(64, 26), 11.6, person)
 	_seg_paint(img, Vector2(61.5, 37), Vector2(59, 69), 7.2, person)
 	_seg_paint(img, Vector2(59, 43), Vector2(40, 54), 4.4, person)
@@ -20694,7 +20794,7 @@ func _lan_make_squad_mark() -> Node3D:
 	var card := Sprite3D.new()
 	card.name = "Card"
 	card.texture = _lan_gray_mark_tex()
-	card.pixel_size = 0.0109
+	card.pixel_size = 0.0218
 	card.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	card.no_depth_test = true
 	card.render_priority = 10
@@ -20702,15 +20802,15 @@ func _lan_make_squad_mark() -> Node3D:
 	var lb := Label3D.new()
 	lb.name = "Letter"
 	lb.font = load("res://fonts/cjk.otf")
-	lb.font_size = 22
-	lb.pixel_size = 0.0162
+	lb.font_size = 44
+	lb.pixel_size = 0.0122
 	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lb.no_depth_test = true
 	lb.render_priority = 11
 	lb.outline_size = 7
 	lb.outline_modulate = Color(0.04, 0.04, 0.05)
 	lb.modulate = Color(0.88, 0.89, 0.92)
-	lb.position = Vector3(0, 1.22, 0)
+	lb.position = Vector3(0, 2.6, 0)
 	root.add_child(lb)
 	return root
 
@@ -20741,7 +20841,7 @@ func _lan_reshape_struct(n: Node3D, kind: String, idx: int) -> void:
 	var mark := Sprite3D.new()
 	mark.name = "Mark"
 	mark.texture = _lan_gray_mark_tex()
-	mark.pixel_size = 0.0109
+	mark.pixel_size = 0.0218
 	mark.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	mark.no_depth_test = true
 	mark.render_priority = 10
@@ -20814,8 +20914,9 @@ func _lan_build_camp_mark() -> void:
 	ring.material_override = rm
 	remote_camp_mark.add_child(ring)
 	var card := Sprite3D.new()
+	card.name = "CampCard"
 	card.texture = _lan_gray_mark_tex()
-	card.pixel_size = 0.0109
+	card.pixel_size = 0.0218
 	card.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	card.no_depth_test = true
 	card.render_priority = 10
@@ -21189,6 +21290,8 @@ func _lan_ui_back() -> void:
 	var in_game: bool = phase == "day" or phase == "pick" or phase == "over"
 	_lan_close_panel()
 	if in_game:
+		if _lan_is():
+			_lan_close()
 		_back_to_menu()
 
 func _lan_refresh_panel() -> void:
@@ -21736,10 +21839,23 @@ func net_zsnap(zs: Array) -> void:
 			z["tp"] = Vector3(float(a[1]), 0.0, float(a[2]))
 			z["rot"] = float(a[3])
 			z["hp"] = float(a[4])
-			if float(z["hp"]) <= 0.0:
-				continue
+		z["seen_ms"] = Time.get_ticks_msec()
+	# 房主那边消失的丧尸要跟着清掉，否则客户端会留下"幽灵丧尸"越积越多
+	var nowz: int = Time.get_ticks_msec()
 	for k in _lan_zmap.keys():
-		if not seen.has(k) and _lan_zmap[k].is_empty():
+		if seen.has(k):
+			continue
+		var z2: Dictionary = _lan_zmap[k]
+		if z2.is_empty():
+			_lan_zmap.erase(k)
+			continue
+		var n2: Variant = z2.get("n", null)
+		if n2 == null or not is_instance_valid(n2):
+			_lan_zmap.erase(k)
+			continue
+		if nowz - int(z2.get("seen_ms", nowz)) > 5000:
+			(n2 as Node3D).queue_free()
+			zombies.erase(z2)
 			_lan_zmap.erase(k)
 	if _lan_zrecv_n % 20 == 1:
 		print("LAN_Z recv n=", _lan_zrecv_n, " count=", zs.size())
