@@ -20,7 +20,7 @@ jobs:
           set -euo pipefail
           VERSION=$(grep -m1 'config/version=' game/project.godot | sed -E 's/.*"([^"]+)".*/\1/')
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "IOSVER=${VERSION}.1" >> "$GITHUB_ENV"
+          echo "IOSVER=${VERSION}.2" >> "$GITHUB_ENV"
           echo "游戏版本 $VERSION"
 
       - name: iOS 专用渲染设置（A9/A10 等老 GPU 不支持 Forward+）
@@ -112,6 +112,8 @@ jobs:
           done
           $PB -c "Set :CFBundleShortVersionString $IOSVER" "$APP/Info.plist"
           $PB -c "Set :CFBundleVersion $IOSVER" "$APP/Info.plist"
+          $PB -c 'Delete :NSLocalNetworkUsageDescription' "$APP/Info.plist" >/dev/null 2>&1 || true
+          $PB -c 'Add :NSLocalNetworkUsageDescription string 用于同一 WiFi 下与安卓设备局域网联机，交换对局数据' "$APP/Info.plist"
           $PB -c 'Set :MinimumOSVersion 15.0' "$APP/Info.plist" || true
           echo "--- 关键字段"
           $PB -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
