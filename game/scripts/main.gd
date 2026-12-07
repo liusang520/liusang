@@ -130,6 +130,18 @@ var _lan_col_mats: Dictionary = {}
 var lan_ping_t := 0.0
 var lan_client_ready := false
 var lan_host_ready := false
+var lan_host_map_ok := false
+var lan_client_map_ok := false
+var lan_started := false
+var lan_send_total := 0
+var lan_send_i := 0
+var lan_map_tries := 0
+var lan_map_payload: PackedByteArray = PackedByteArray()
+const LAN_CHUNK := 48 * 1024
+var lan_host_line: Label
+var lan_client_line: Label
+var lan_btn_send: Button
+var lan_btn_start: Button
 var lan_peer_name := ""
 var remote := {}
 var remote_root: Node3D
@@ -409,6 +421,7 @@ var pinch_mid_last := Vector2.ZERO
 
 
 var world_root: Node3D
+var ao_mmi: MultiMeshInstance3D
 var fx_root: Node3D
 var sun: DirectionalLight3D
 var moon: DirectionalLight3D
@@ -514,6 +527,8 @@ func _ready() -> void :
 			if dflag != null:
 				dflag.remove(fl)
 	_build_menu()
+	if OS.has_environment("LANUI"):
+		_lan_open_panel()
 	has_save = not _list_worlds().is_empty()
 	btn_continue.disabled = false
 	if OS.has_environment("SHOT"):
@@ -541,6 +556,19 @@ func _ready() -> void :
 			map_lon = float(mm0["lon"])
 			map_size_m = float(mm0["size"])
 		await _gen_city_osm(cache0)
+		if OS.has_environment("PICKPHASE"):
+			if OS.has_environment("PICKDAY"):
+				phase = "day"
+				phase_t = TRANSITION
+				_apply_daylight()
+			_begin_pick()
+			await get_tree().create_timer(float(OS.get_environment("SHOTWAIT")) if OS.has_environment("SHOTWAIT") else 3.0).timeout
+			await RenderingServer.frame_post_draw
+			var im2 := get_viewport().get_texture().get_image()
+			im2.save_png("user://pick.png")
+			print("PICK_SAVED ", ProjectSettings.globalize_path("user://pick.png"))
+			get_tree().quit()
+			return
 		if OS.has_environment("ADVZ"):
 			_shot_spawn_zombies()
 		if OS.has_environment("BREACH"):
@@ -3834,6 +3862,7 @@ func _gen_city_osm(json_path: String) -> void :
 	_set_load_progress(0.96, "布置街道设施")
 	_scatter_ground_props(map_root)
 	nav_dirty = true
+	_build_contact_ao(map_root)
 	_set_load_progress(1.0, "地图生成完成")
 	await get_tree().process_frame
 	_hide_loading()
@@ -3841,6 +3870,42 @@ func _gen_city_osm(json_path: String) -> void :
 	_init_fog()
 	_toast("真实地图生成完成：建筑 %d 栋" % buildings.size())
 
+
+func _build_contact_ao(parent: Node3D) -> void :
+	if ao_mmi != null and is_instance_valid(ao_mmi):
+		ao_mmi.queue_free()
+		ao_mmi = null
+	if buildings.size() <= 0 or parent == null:
+		return
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.0, 1.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/contact_ao.gdshader")
+	var st: float = 0.95
+	if quality_level <= 0:
+		st = 0.55
+	elif quality_level == 1:
+		st = 0.8
+	mat.set_shader_parameter("strength", st)
+	quad.material = mat
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = quad
+	var n: int = buildings.size()
+	mm.instance_count = n
+	var rb := Basis.from_euler(Vector3(-PI * 0.5, 0.0, 0.0))
+	for i in range(n):
+		var bd: Dictionary = buildings[i]
+		var p: Vector3 = bd["pos"]
+		var rad: float = float(bd.get("rad", 4.0))
+		var s: float = maxf(7.0, rad * 2.0 + 10.0)
+		mm.set_instance_transform(i, Transform3D(rb.scaled(Vector3(s, s, 1.0)), Vector3(p.x, 0.07, p.z)))
+	ao_mmi = MultiMeshInstance3D.new()
+	ao_mmi.name = "ContactAO"
+	ao_mmi.multimesh = mm
+	ao_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(ao_mmi)
+	print("CONTACT_AO n=", n, " strength=", st)
 
 func _gen_city() -> void :
 
@@ -6936,6 +7001,12 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.28", "items": [
+		"联机房间重做：房主生成地图后先发送并等对方「就绪」，面板上直接看到房主 / 客户端两侧状态（未开始 / 生成中 / 接收地图 3/20 / 就绪 ✔），双方都就绪房主才出现可点的「开始游戏」，点了两边同时进同一局", 
+		"修「房主发完地图就没反应、客户端卡在接收 1/20」：地图分块改成一块一帧地慢慢发，不再一口气把 ENet 发送队列灌爆；客户端缺块会自动要求房主补发（最多 5 次），不再因为丢一块整张图就废掉", 
+		"手机 / 平板画面：每栋楼底下补了一层接触阴影（乘法贴地暗部，一次绘制），兼容渲染器没有 SSAO 也能看出楼与地面的接触关系", 
+		"最高画质调光：环境光压低、太阳抬高、投影浓度加重、对比与饱和度重新配比，画面不再灰白一片", 
+	]},
 	{"v": "8.27", "items": [
 		"平板适配（iPad / 安卓平板一起）：顶栏以前按宽屏排，4:3 屏上「小队/地图/设置」和倍速按钮整块被顶出屏幕右边。现在顶栏按屏幕逻辑宽度自动分档收缩：字号、按钮、间距逐档变小，实在放不下就只留资源名和数值，右半边按钮永远留在屏幕内", 
 		"窗口尺寸变化（旋转、分屏、改分辨率）时顶栏会立刻重排，不再需要重启游戏", 
@@ -11180,8 +11251,10 @@ func _apply_daylight() -> void :
 
 		shadow_ok = (cam_dist < 46.0 or maxq) and f > 0.35
 	if maxq:
-		sun.light_energy = lerp(0.9, 1.75, f)
-		env.ambient_light_energy = lerp(1.0, 0.95, f)
+		# 最高画质：压低环境光、抬太阳，让投影和体积感出来（原来环境光 0.95 把画面糊成灰纸片）
+		sun.light_energy = lerp(1.15, 2.05, f)
+		env.ambient_light_energy = lerp(0.88, 0.76, f)
+		sun.shadow_opacity = lerp(0.5, 0.85, f)
 		sun.directional_shadow_max_distance = clampf(cam_dist * 2.6, 160.0, 520.0)
 	sun.shadow_enabled = ( not night_now) and shadow_ok
 	moon.shadow_enabled = night_now and shadow_ok
@@ -11190,7 +11263,10 @@ func _apply_daylight() -> void :
 	env.adjustment_contrast = lerp(1.22, 1.12, f)
 	env.adjustment_saturation = lerp(0.9, 1.1, f) if maxq else lerp(0.9, 1.06, f)
 	if maxq:
-		env.adjustment_contrast = maxf(env.adjustment_contrast, 1.1)
+		env.adjustment_contrast = lerp(1.24, 1.32, f)
+		env.adjustment_saturation = lerp(0.96, 1.12, f)
+		env.glow_intensity = lerp(0.42, 0.6, f)
+		env.ssao_intensity = 1.45
 	if vig_mat != null:
 		vig_mat.set_shader_parameter("strength", lerp(0.15, 0.0, f))
 	env.fog_light_color = NIGHT_FOG.lerp(DAY_FOG, f)
@@ -19666,6 +19742,12 @@ func _lan_close() -> void:
 	lan_role = 0
 	lan_conn = 0
 	lan_status = ""
+	lan_host_map_ok = false
+	lan_client_map_ok = false
+	lan_started = false
+	lan_send_total = 0
+	lan_send_i = 0
+	lan_map_payload = PackedByteArray()
 	_lan_clear_remote()
 
 func _lan_on_peer_in(id: int) -> void:
@@ -19678,6 +19760,8 @@ func _lan_on_peer_out(id: int) -> void:
 	lan_conn = maxi(0, lan_conn - 1)
 	lan_status = "对方离开了房间"
 	lan_client_ready = false
+	lan_client_map_ok = false
+	lan_started = false
 	_lan_clear_remote()
 	print("LAN_PEER_OUT ", id)
 	_lan_refresh_panel()
@@ -19714,6 +19798,8 @@ func net_hello(nm: String) -> void:
 	lan_status = nm + " 已进房"
 	print("LAN_HELLO ", rid, " ", nm)
 	net_welcome.rpc_id(rid, lan_name, _lan_ip())
+	net_lobby.rpc_id(rid, {"host_ok": lan_host_map_ok, "client_ok": false, "msg": "已进房，等房主生成并发送地图"})
+	lan_status = nm + " 已进房，点「生成地图并发送」"
 	_lan_refresh_panel()
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -19750,10 +19836,14 @@ func net_welcome(hn: String, hip: String) -> void:
 
 # ---------------- 地图下发 ----------------
 
-func _lan_push_map(desc: Dictionary) -> void:
+func _lan_push_map(desc: Dictionary) -> void :
 	var src: String = str(desc.get("path", ""))
 	if src == "" or not FileAccess.file_exists(src):
 		_toast("本机没有可用地图文件")
+		return
+	var rid := _lan_peer_id()
+	if rid <= 0:
+		_toast("对方不在房间里")
 		return
 	var raw := FileAccess.get_file_as_bytes(src)
 	var zp := "user://lan_map.zst"
@@ -19764,22 +19854,29 @@ func _lan_push_map(desc: Dictionary) -> void:
 	zw.store_buffer(raw)
 	zw.close()
 	var zraw := FileAccess.get_file_as_bytes(zp)
+	lan_map_payload = zraw
 	var total := zraw.size()
-	var CH := 48 * 1024
-	var n := int(ceil(float(total) / float(CH)))
-	var rid := _lan_peer_id()
+	var n := int(ceil(float(total) / float(LAN_CHUNK)))
+	lan_send_total = n
+	lan_send_i = 0
 	net_map_begin.rpc_id(rid, n, total, desc)
 	print("LAN_PUSH bytes=", total, " chunks=", n)
-	for i in range(n):
-		var a: int = i * CH
-		var b: int = mini(total, a + CH)
-		net_map_chunk.rpc_id(rid, i, zraw.slice(a, b))
-		if i % 3 == 0:
-			await get_tree().process_frame
-			await get_tree().process_frame
-	net_map_end.rpc_id(rid)
-	lan_status = "地图已发出，等对方生成"
+	lan_status = "发送地图 0%（0/%d）" % n
 	_lan_refresh_panel()
+	for i in range(n):
+		var a: int = i * LAN_CHUNK
+		var b: int = mini(total, a + LAN_CHUNK)
+		net_map_chunk.rpc_id(rid, i, zraw.slice(a, b))
+		lan_send_i = i + 1
+		if i % 2 == 1 or i == n - 1:
+			lan_status = "发送地图 %d%%（%d/%d）" % [int(100.0 * float(lan_send_i) / float(n)), lan_send_i, n]
+			_lan_refresh_panel()
+		# 每块之间让主循环喘一口：手机上一口气灌十几包会把 ENet 发送队列灌爆，
+		# 表现就是对方只收到第一块、之后再也没有下文
+		await get_tree().process_frame
+		await get_tree().process_frame
+	net_map_end.rpc_id(rid)
+	print("LAN_PUSH_DONE ", n)
 
 @rpc("authority", "call_remote", "reliable")
 func net_map_begin(n: int, total: int, desc: Dictionary) -> void:
@@ -19788,32 +19885,53 @@ func net_map_begin(n: int, total: int, desc: Dictionary) -> void:
 	lan_map_chunks = {}
 	lan_map_desc = desc
 	lan_map_done = false
-	lan_status = "接收地图 0%（%d 块）" % n
+	lan_map_tries = 0
+	lan_status = "接收地图 0%（0/%d）" % n
 	print("LAN_MAP_BEGIN ", n, " ", total)
 	_lan_refresh_panel()
 
 @rpc("authority", "call_remote", "reliable")
 func net_map_chunk(i: int, piece: PackedByteArray) -> void:
+	if lan_map_chunks.has(i):
+		return
 	lan_map_chunks[i] = piece
-	lan_map_got += 1
+	lan_map_got = lan_map_chunks.size()
 	var pct := int(100.0 * float(lan_map_got) / float(maxi(1, lan_map_total)))
 	lan_status = "接收地图 %d%%（%d/%d）" % [pct, lan_map_got, lan_map_total]
-	if lan_map_got == lan_map_total:
+	if lan_map_got >= lan_map_total:
 		print("LAN_MAP_CHUNKS_DONE")
 	_lan_refresh_panel()
 
 @rpc("authority", "call_remote", "reliable")
 func net_map_end() -> void:
-	if lan_map_got < lan_map_total:
-		lan_status = "地图接收不完整，请重试"
-		_lan_refresh_panel()
+	lan_map_tries = 0
+	_lan_try_assemble()
+
+func _lan_try_assemble() -> void :
+	if lan_map_done:
 		return
+	if lan_map_total <= 0:
+		return
+	if lan_map_chunks.size() < lan_map_total:
+		var miss: Array = []
+		for i in range(lan_map_total):
+			if not lan_map_chunks.has(i):
+				miss.append(i)
+		lan_map_tries += 1
+		if lan_map_tries <= 5 and miss.size() > 0:
+			lan_status = "地图缺 %d 块，正在补齐（第 %d 次）" % [miss.size(), lan_map_tries]
+			_lan_refresh_panel()
+			for i in miss:
+				net_resend_req.rpc_id(1, int(i))
+			await get_tree().create_timer(1.6).timeout
+			_lan_try_assemble()
+		else:
+			lan_status = "地图接收失败，请让房主重新发送"
+			_lan_refresh_panel()
+		return
+	lan_map_done = true
 	var allb := PackedByteArray()
 	for i in range(lan_map_total):
-		if not lan_map_chunks.has(i):
-			lan_status = "地图块缺失 %d" % i
-			_lan_refresh_panel()
-			return
 		allb.append_array(lan_map_chunks[i])
 	var zw := FileAccess.open("user://lan_map.zst", FileAccess.WRITE)
 	zw.store_buffer(allb)
@@ -19833,10 +19951,25 @@ func net_map_end() -> void:
 	if mw != null:
 		mw.store_string(JSON.stringify(meta))
 		mw.close()
-	lan_status = "地图接收完毕，生成中 …"
+	lan_map_chunks = {}
+	lan_status = "地图接收完毕，正在生成城市 …"
 	_lan_refresh_panel()
 	print("LAN_MAP_END bytes=", plain.size())
 	await _lan_gen_remote_map("user://lan_map.json")
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_resend_req(idx: int) -> void:
+	if lan_role != 1:
+		return
+	if lan_map_payload.size() <= 0:
+		return
+	var a: int = idx * LAN_CHUNK
+	if a >= lan_map_payload.size():
+		return
+	var b: int = mini(lan_map_payload.size(), a + LAN_CHUNK)
+	var rid: int = multiplayer.get_remote_sender_id()
+	net_map_chunk.rpc_id(rid, idx, lan_map_payload.slice(a, b))
+	print("LAN_RESEND ", idx)
 
 func _lan_gen_remote_map(path: String) -> void:
 	var mm := _read_map_meta(path)
@@ -19848,21 +19981,49 @@ func _lan_gen_remote_map(path: String) -> void:
 	current_city_file = path
 	await _gen_city_osm(path)
 	lan_client_ready = true
+	lan_client_map_ok = true
 	net_client_ready.rpc_id(1)
 	print("LAN_CLIENT_READY")
-	lan_status = "地图已就绪，等房主开始"
+	lan_status = "本机地图已就绪"
 	_lan_refresh_panel()
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_client_ready() -> void:
 	lan_client_ready = true
-	lan_status = "对方地图就绪，点开始"
+	lan_client_map_ok = true
+	if lan_host_map_ok:
+		lan_status = "双方都已就绪，可以开始游戏"
+	else:
+		lan_status = "对方地图已就绪（房主还在生成）"
 	print("LAN_REMOTE_READY")
+	_lan_refresh_panel()
+
+@rpc("authority", "call_remote", "reliable")
+func net_lobby(st: Dictionary) -> void:
+	if lan_role != 2:
+		return
+	lan_host_map_ok = bool(st.get("host_ok", lan_host_map_ok))
+	lan_client_map_ok = bool(st.get("client_ok", lan_client_map_ok))
+	var msg: String = str(st.get("msg", ""))
+	if msg != "":
+		lan_status = msg
 	_lan_refresh_panel()
 
 # ---------------- 开局 ----------------
 
-func _lan_begin_as_host() -> void:
+func _lan_begin_as_host() -> void :
+	if lan_role != 1:
+		_toast("先创建房间")
+		return
+	if _lan_peer_id() <= 0:
+		_toast("还没有客户端连进来")
+		return
+	if lan_started:
+		return
+	lan_host_map_ok = false
+	lan_client_map_ok = false
+	lan_map_tries = 0
+	var rid := _lan_peer_id()
 	var cache_path: String = _default_map_cache()
 	if cache_path == "" or not FileAccess.file_exists(cache_path):
 		cache_path = "res://maps/basel.json"
@@ -19877,20 +20038,51 @@ func _lan_begin_as_host() -> void:
 	map_name = "联机·" + lan_name
 	lan_status = "生成地图中 …"
 	_lan_refresh_panel()
+	net_lobby.rpc_id(rid, {"host_ok": false, "client_ok": false, "msg": "房主正在生成地图，请稍候"})
 	await _gen_city_osm(cache_path)
 	lan_host_ready = true
+	lan_host_map_ok = true
+	net_lobby.rpc_id(rid, {"host_ok": true, "client_ok": lan_client_map_ok, "msg": "房主地图已就绪，正在发送"})
+	_lan_refresh_panel()
 	await _lan_push_map({"path": cache_path, "meta": meta})
+	if lan_started:
+		return
+	if lan_client_map_ok:
+		lan_status = "双方都已就绪，可以开始游戏"
+	else:
+		lan_status = "地图已发送，等对方生成完成"
+	_lan_refresh_panel()
+	print("LAN_PUSH_ALL_DONE host_ok=", lan_host_map_ok, " client_ok=", lan_client_map_ok)
+
+func _lan_ui_start() -> void :
+	if lan_role != 1:
+		_toast("只有房主能开始游戏")
+		return
+	if _lan_peer_id() <= 0:
+		_toast("对方不在房间里")
+		return
+	if not lan_host_map_ok:
+		_toast("先把地图生成并发送")
+		return
+	if not lan_client_map_ok:
+		_toast("对方还没就绪，等对方生成完地图")
+		return
+	lan_started = true
 	net_start.rpc_id(_lan_peer_id())
-	_begin_pick()
 	print("LAN_START_SENT")
-	if OS.has_environment("LANZTEST"):
-		_lan_zt_test()
+	_lan_hide_panel_and_pick()
+
+func _lan_hide_panel_and_pick() -> void :
+	lan_status = ""
+	if lan_panel != null and is_instance_valid(lan_panel):
+		lan_panel.visible = false
+	_begin_pick()
 
 @rpc("authority", "call_remote", "reliable")
 func net_start() -> void:
 	print("LAN_START_RECV")
-	lan_status = ""
-	_begin_pick()
+	lan_started = true
+	_lan_hide_panel_and_pick()
 	if OS.has_environment("LANCLIENT"):
 		await get_tree().create_timer(1.0).timeout
 		if OS.has_environment("LANTEST_HQI"):
@@ -20230,11 +20422,11 @@ func _lan_build_panel() -> void:
 	lan_panel.add_child(bg)
 	var vb := VBoxContainer.new()
 	vb.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	vb.offset_left = -280
-	vb.offset_right = 280
-	vb.offset_top = -270
-	vb.offset_bottom = 270
-	vb.add_theme_constant_override("separation", 10)
+	vb.offset_left = -300
+	vb.offset_right = 300
+	vb.offset_top = -330
+	vb.offset_bottom = 330
+	vb.add_theme_constant_override("separation", 9)
 	lan_panel.add_child(vb)
 	var t := Label.new()
 	t.text = "局域网联机"
@@ -20282,15 +20474,44 @@ func _lan_build_panel() -> void:
 	ipc.add_child(lan_ip_edit)
 	vb.add_child(_big_btn("创建房间（当房主）", _lan_ui_host))
 	vb.add_child(_big_btn("加入房间", _lan_ui_join))
-	vb.add_child(_big_btn("用上次地图开始", _lan_ui_begin))
+	# 双方状态卡
+	var card := PanelContainer.new()
+	var csb := _panel_style(0.92)
+	csb.content_margin_left = 12
+	csb.content_margin_right = 12
+	csb.content_margin_top = 8
+	csb.content_margin_bottom = 8
+	card.add_theme_stylebox_override("panel", csb)
+	vb.add_child(card)
+	var cvb := VBoxContainer.new()
+	cvb.add_theme_constant_override("separation", 4)
+	card.add_child(cvb)
+	lan_host_line = Label.new()
+	lan_host_line.text = "● 房主：未就绪"
+	lan_host_line.add_theme_font_size_override("font_size", 17)
+	cvb.add_child(lan_host_line)
+	lan_client_line = Label.new()
+	lan_client_line.text = "● 客户端：未连接"
+	lan_client_line.add_theme_font_size_override("font_size", 17)
+	cvb.add_child(lan_client_line)
 	lan_info = Label.new()
 	lan_info.text = ""
-	lan_info.add_theme_font_size_override("font_size", 17)
+	lan_info.add_theme_font_size_override("font_size", 16)
 	lan_info.add_theme_color_override("font_color", Color(0.86, 0.80, 0.55))
 	lan_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lan_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lan_info.custom_minimum_size = Vector2(0, 60)
+	lan_info.custom_minimum_size = Vector2(0, 46)
 	vb.add_child(lan_info)
+	lan_btn_send = _big_btn("生成地图并发送", _lan_ui_begin)
+	var dsb1 := _panel_style(0.55)
+	lan_btn_send.add_theme_stylebox_override("disabled", dsb1)
+	lan_btn_send.add_theme_color_override("font_disabled_color", Color(0.48, 0.54, 0.48))
+	vb.add_child(lan_btn_send)
+	lan_btn_start = _big_btn("开始游戏（双方就绪后）", _lan_ui_start)
+	var dsb2 := _panel_style(0.55)
+	lan_btn_start.add_theme_stylebox_override("disabled", dsb2)
+	lan_btn_start.add_theme_color_override("font_disabled_color", Color(0.48, 0.54, 0.48))
+	vb.add_child(lan_btn_start)
 	vb.add_child(_big_btn("返回", _lan_ui_back))
 	lan_panel.visible = false
 
@@ -20303,9 +20524,6 @@ func _lan_ui_join() -> void:
 	_lan_refresh_panel()
 
 func _lan_ui_begin() -> void:
-	if lan_role != 1:
-		_toast("先创建房间")
-		return
 	_lan_begin_as_host()
 
 func _lan_ui_back() -> void:
@@ -20319,10 +20537,56 @@ func _lan_refresh_panel() -> void:
 		role_txt = "房主"
 	elif lan_role == 2:
 		role_txt = "客户端"
-	var st: String = lan_status
-	if lan_role == 2 and lan_map_total > 0 and lan_map_got < lan_map_total:
-		st = "接收地图 %d/%d 块" % [lan_map_got, lan_map_total]
-	lan_info.text = (role_txt + "｜" if role_txt != "" else "") + st
+	lan_info.text = (role_txt + "｜" if role_txt != "" else "") + lan_status
+	var host_txt := "未开始"
+	var client_txt := "未开始"
+	var host_col := Color(0.62, 0.66, 0.64)
+	var client_col := Color(0.62, 0.66, 0.64)
+	if lan_role == 0:
+		pass
+	elif lan_role == 1:
+		if not lan_host_map_ok:
+			host_txt = "生成中…" if lan_status.contains("生成") else "未就绪"
+			host_col = Color(0.95, 0.78, 0.35)
+		else:
+			host_txt = "就绪 ✔"
+			host_col = Color(0.5, 0.95, 0.6)
+		if _lan_peer_id() <= 0:
+			client_txt = "未连接"
+			client_col = Color(0.62, 0.66, 0.64)
+		elif lan_client_map_ok:
+			client_txt = "就绪 ✔"
+			client_col = Color(0.5, 0.95, 0.6)
+		else:
+			if lan_map_total > 0 and lan_map_got < lan_map_total:
+				client_txt = "接收地图 %d/%d" % [lan_map_got, lan_map_total]
+			elif lan_status.contains("发送地图"):
+				client_txt = "接收中…"
+			else:
+				client_txt = "未就绪"
+			client_col = Color(0.95, 0.78, 0.35)
+	else:
+		host_col = Color(0.5, 0.95, 0.6) if lan_host_map_ok else Color(0.62, 0.66, 0.64)
+		host_txt = "就绪 ✔" if lan_host_map_ok else ("未连接" if lan_role != 2 else "未就绪")
+		client_col = Color(0.5, 0.95, 0.6) if lan_client_map_ok else Color(0.95, 0.78, 0.35)
+		if lan_client_map_ok:
+			client_txt = "就绪 ✔"
+		elif lan_map_total > 0 and lan_map_got < lan_map_total:
+			client_txt = "接收地图 %d/%d" % [lan_map_got, lan_map_total]
+		elif lan_status.contains("生成城市"):
+			client_txt = "生成中…"
+		else:
+			client_txt = "未就绪"
+	if lan_host_line != null and is_instance_valid(lan_host_line):
+		lan_host_line.text = "● 房主　" + host_txt
+		lan_host_line.add_theme_color_override("font_color", host_col)
+	if lan_client_line != null and is_instance_valid(lan_client_line):
+		lan_client_line.text = "● 客户端　" + client_txt
+		lan_client_line.add_theme_color_override("font_color", client_col)
+	if lan_btn_send != null and is_instance_valid(lan_btn_send):
+		lan_btn_send.disabled = not (lan_role == 1 and _lan_peer_id() > 0 and not lan_started)
+	if lan_btn_start != null and is_instance_valid(lan_btn_start):
+		lan_btn_start.disabled = not (lan_role == 1 and lan_host_map_ok and lan_client_map_ok and _lan_peer_id() > 0 and not lan_started)
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_lock(id: int) -> void:
@@ -20371,7 +20635,13 @@ func _lan_test_mode() -> void:
 			guard += 1
 			await get_tree().create_timer(0.5).timeout
 		print("LANHOST peer present=", lan_conn)
+		lan_host_map_ok = true
 		await _lan_push_map({"path": cp, "meta": {"lat": map_lat, "lon": map_lon, "size": map_size_m}})
+		var g2 := 0
+		while not lan_client_map_ok and g2 < 300:
+			g2 += 1
+			await get_tree().create_timer(0.5).timeout
+		print("LANHOST peer ready=", lan_client_map_ok)
 		net_start.rpc_id(_lan_peer_id())
 		_begin_pick()
 		print("LANHOST started")
