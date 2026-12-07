@@ -426,6 +426,15 @@ var hud: CanvasLayer
 var fps_label: Label
 var lbl_res: Label
 var res_value_labels: Array = []
+var top_bar: PanelContainer
+var top_hb: HBoxContainer
+var top_res_box: HBoxContainer
+var top_res_names: Array = []
+var top_res_icons: Array = []
+var btn_squad: Button
+var btn_map: Button
+var btn_gear: Button
+var top_compact := false
 const RES_KINDS := ["people", "scrap", "wood", "food", "ammo", "fuel", "med", "tech"]
 const RES_COLORS := [
 	Color(0.55, 0.82, 0.95), 
@@ -1080,6 +1089,8 @@ func _update_camera() -> void :
 		view_2d = false
 
 	cam.far = clamp(cam_dist * 3.2 + 400.0, 900.0, 9000.0)
+	if sun != null:
+		sun.directional_shadow_max_distance = clampf(cam_dist * 2.4, 140.0, 520.0)
 	_fog_zoom_tick()
 	if env != null:
 		var fog_k: float = 0.42 if quality_level >= 2 else 0.55
@@ -6925,6 +6936,11 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.27", "items": [
+		"平板适配（iPad / 安卓平板一起）：顶栏以前按宽屏排，4:3 屏上「小队/地图/设置」和倍速按钮整块被顶出屏幕右边。现在顶栏按屏幕逻辑宽度自动分档收缩：字号、按钮、间距逐档变小，实在放不下就只留资源名和数值，右半边按钮永远留在屏幕内", 
+		"窗口尺寸变化（旋转、分屏、改分辨率）时顶栏会立刻重排，不再需要重启游戏", 
+		"修「开局选总部时 2D 俯视有影子、斜视没有影子」：选总部阶段主循环直接跳过光照刷新，阴影距离和开关一直停在进入该阶段那一刻，切到斜视/近距离就不再有投影。现在这个阶段也每帧按当前视距更新阴影范围，昼间视角一致", 
+	]},
 	{"v": "8.26", "items": [
 		"修「某一片区域一栋楼都没有」：OSM 里超大的建筑（商场、厂区、车站、围合院落）以前因为边长超过 220 米被整块丢掉，地图上于是留下边缘笔直的空缺。现在按约 36 米切成一排排厂房式建筑，轮廓内填满、轮廓外留空", 
 		"城市内部的空洞补上程序化楼群：只补「周围一百多米已经有一堆楼、这一格却空着」的地方，城外空地和公园不动，最多补 340 格，避免拖慢帧率", 
@@ -8587,6 +8603,7 @@ func _build_ui() -> void :
 
 
 	var top := PanelContainer.new()
+	top_bar = top
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	top.offset_left = 0
 	top.offset_right = 0
@@ -8602,11 +8619,13 @@ func _build_ui() -> void :
 	root.add_child(top)
 
 	var thb := HBoxContainer.new()
+	top_hb = thb
 	thb.add_theme_constant_override("separation", 18)
 	top.add_child(thb)
 
 
 	var res_box := HBoxContainer.new()
+	top_res_box = res_box
 	res_box.add_theme_constant_override("separation", 10)
 	thb.add_child(res_box)
 	for ri in range(RES_KINDS.size()):
@@ -8618,11 +8637,13 @@ func _build_ui() -> void :
 		icon.custom_minimum_size = Vector2(22, 22)
 		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		chip.add_child(icon)
+		top_res_icons.append(icon)
 		var nm := Label.new()
 		nm.add_theme_font_size_override("font_size", 16)
 		nm.add_theme_color_override("font_color", RES_COLORS[ri])
 		nm.text = RES_NAMES[ri]
 		chip.add_child(nm)
+		top_res_names.append(nm)
 		var val := Label.new()
 		val.add_theme_font_size_override("font_size", 17)
 		val.text = "0"
@@ -8659,10 +8680,13 @@ func _build_ui() -> void :
 		btn_speed.append(b)
 
 	var sqbtn := _small_btn("小队", func(): _toggle_squad_list(), 46, 34)
+	btn_squad = sqbtn
 	thb.add_child(sqbtn)
 	var mmbtn := _small_btn("地图", func(): _toggle_minimap(), 46, 34)
+	btn_map = mmbtn
 	thb.add_child(mmbtn)
 	var gear := _small_btn("设置", func(): _open_settings(), 46, 34)
+	btn_gear = gear
 	thb.add_child(gear)
 
 	raid_lbl = Label.new()
@@ -9169,8 +9193,76 @@ func _build_ui() -> void :
 
 	_build_world_ui()
 	_update_ui()
+	_layout_topbar()
+	var vp2 := get_viewport()
+	if vp2 != null and not vp2.size_changed.is_connected(_layout_topbar):
+		vp2.size_changed.connect(_layout_topbar)
 
 
+
+func _topbar_btn_fit(b: Button, mode: int) -> void :
+	if b == null or not is_instance_valid(b):
+		return
+	var sz: Vector2 = [Vector2(46, 34), Vector2(42, 32), Vector2(38, 29), Vector2(32, 25)][mode]
+	var fs: int = [16, 15, 14, 12][mode]
+	b.custom_minimum_size = sz
+	b.add_theme_font_size_override("font_size", fs)
+
+func _topbar_apply(mode: int) -> void :
+	var sep: int = [18, 12, 9, 6][mode]
+	var rsep: int = [10, 7, 5, 4][mode]
+	var isz: float = [22.0, 20.0, 17.0, 15.0][mode]
+	var vsz: int = [17, 15, 14, 13][mode]
+	var csz: int = [17, 15, 14, 13][mode]
+	var tsz: int = [16, 14, 13, 12][mode]
+	top_hb.add_theme_constant_override("separation", sep)
+	if top_res_box != null and is_instance_valid(top_res_box):
+		top_res_box.add_theme_constant_override("separation", rsep)
+	for nm in top_res_names:
+		if nm != null and is_instance_valid(nm):
+			nm.visible = true
+	for ic in top_res_icons:
+		if ic != null and is_instance_valid(ic):
+			ic.visible = mode <= 1
+			ic.custom_minimum_size = Vector2(isz, isz)
+	for v in res_value_labels:
+		if v != null and is_instance_valid(v):
+			v.add_theme_font_size_override("font_size", vsz)
+	if lbl_temp != null and is_instance_valid(lbl_temp):
+		lbl_temp.visible = mode == 0
+		lbl_temp.add_theme_font_size_override("font_size", tsz)
+	if lbl_clock != null and is_instance_valid(lbl_clock):
+		lbl_clock.add_theme_font_size_override("font_size", csz)
+	for b in btn_speed:
+		_topbar_btn_fit(b, mode)
+	_topbar_btn_fit(btn_squad, mode)
+	_topbar_btn_fit(btn_map, mode)
+	_topbar_btn_fit(btn_gear, mode)
+
+func _layout_topbar() -> void :
+	if top_bar == null or not is_instance_valid(top_bar) or top_hb == null:
+		return
+	var w: float = 1280.0
+	var vp := get_viewport()
+	if vp != null:
+		w = maxf(vp.get_visible_rect().size.x, 320.0)
+	top_bar.scale = Vector2(1, 1)
+	top_bar.pivot_offset = Vector2.ZERO
+	# 逐档尝试：完整 → 只缩字号/按钮 → 隐藏资源名 → 极简，直到放进屏幕宽度
+	var pad: float = 30.0
+	var mode_used: int = 0
+	for m in range(0, 4):
+		_topbar_apply(m)
+		mode_used = m
+		var mn: float = top_hb.get_combined_minimum_size().x + pad
+		if mn <= w:
+			break
+	var need: float = top_hb.get_combined_minimum_size().x + pad
+	if need > w and need > 0.0:
+		var k: float = clampf(w / need, 0.70, 1.0)
+		top_bar.pivot_offset = Vector2(0, 0)
+		top_bar.scale = Vector2(k, k)
+	top_compact = mode_used > 0
 
 func _build_world_ui() -> void :
 
@@ -12044,6 +12136,20 @@ func _perf_flush(frames: int) -> void:
 	print(out)
 	_perf_acc.clear()
 
+func _pick_lighting_tick() -> void :
+# 选总部阶段（phase="pick"）在 _process 里直接 return，光照/阴影状态一直停在进入该阶段那一刻：
+# 缩放相机后阴影距离不更新，切到斜视/近距离时没有投影（表现为“2D 俯视有影子、斜视完全没影子”）。
+# 这里每帧只做两件事：阴影距离跟随视距；太阳还亮着就保证投影开着。夜间的暗部与色调保持原样。
+	if sun == null:
+		return
+	var sd: float = clampf(cam_dist * 2.4, 140.0, 520.0)
+	if absf(sun.directional_shadow_max_distance - sd) > 6.0:
+		sun.directional_shadow_max_distance = sd
+	if sun.light_energy > 0.9 and not sun.shadow_enabled:
+		sun.shadow_enabled = true
+	if moon != null and moon.light_energy < 0.3 and moon.shadow_enabled:
+		moon.shadow_enabled = false
+
 func _process(delta: float) -> void :
 	if fps_label != null:
 		fps_label.text = "FPS %d" % Engine.get_frames_per_second()
@@ -12053,6 +12159,8 @@ func _process(delta: float) -> void :
 		if lm is ShaderMaterial:
 			(lm as ShaderMaterial).set_shader_parameter("cam_dist", cam_dist)
 	if phase == "over" or phase == "pick" or phase == "menu":
+		if phase == "pick":
+			_pick_lighting_tick()
 		return
 
 	# 寻路每帧预算清零；dt 封顶，避免掉帧→步长变大→更多重算→更卡的雪崩

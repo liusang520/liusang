@@ -4,7 +4,7 @@ config_version=5
 [application]
 
 config/name="末日街区 Dead Block"
-config/version="8.26"
+config/version="8.27"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.4", "Forward Plus")
 config/icon="res://icon.png"
