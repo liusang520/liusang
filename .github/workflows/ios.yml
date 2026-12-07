@@ -20,7 +20,15 @@ jobs:
           set -euo pipefail
           VERSION=$(grep -m1 'config/version=' game/project.godot | sed -E 's/.*"([^"]+)".*/\1/')
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "IOSVER=${VERSION}.1" >> "$GITHUB_ENV"
           echo "游戏版本 $VERSION"
+
+      - name: iOS 专用渲染设置（A9/A10 等老 GPU 不支持 Forward+）
+        run: |
+          set -euo pipefail
+          sed -i 's|renderer/rendering_method="forward_plus"|renderer/rendering_method="gl_compatibility"|' game/project.godot
+          sed -i 's|renderer/rendering_method.mobile="forward_plus"|renderer/rendering_method.mobile="gl_compatibility"|' game/project.godot
+          grep -n "rendering_method" game/project.godot
 
       - name: 下载 Godot 4.4.1 编辑器
         run: |
@@ -96,6 +104,8 @@ jobs:
             $PB -c "Add :$k:0 string UIInterfaceOrientationLandscapeLeft" "$APP/Info.plist"
             $PB -c "Add :$k:1 string UIInterfaceOrientationLandscapeRight" "$APP/Info.plist"
           done
+          $PB -c "Set :CFBundleShortVersionString $IOSVER" "$APP/Info.plist"
+          $PB -c "Set :CFBundleVersion $IOSVER" "$APP/Info.plist"
           $PB -c 'Set :MinimumOSVersion 15.0' "$APP/Info.plist" || true
           echo "--- 关键字段"
           $PB -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
@@ -109,7 +119,7 @@ jobs:
           rm -rf out && mkdir -p out/Payload
           cp -R "game/build/dd/Build/Products/Release-iphoneos/DeadBlock.app" out/Payload/
           cd out
-          zip -qry "DeadBlock_${VERSION}_unsigned.ipa" Payload
+          zip -qry "DeadBlock_${IOSVER}_iOS_unsigned.ipa" Payload
           rm -rf Payload
           ls -lh .
           du -h "DeadBlock_${VERSION}_unsigned.ipa"
@@ -117,6 +127,6 @@ jobs:
       - name: 上传结果
         uses: actions/upload-artifact@v4
         with:
-          name: DeadBlock-${{ env.VERSION }}-unsigned-ipa
-          path: out/DeadBlock_*_unsigned.ipa
+          name: DeadBlock-${{ env.IOSVER }}-iOS-unsigned-ipa
+          path: out/DeadBlock_*_iOS_unsigned.ipa
           retention-days: 14

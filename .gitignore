@@ -5,3 +5,6 @@ game/.godot/
 toolchain/
 .tmp-tool-results/
 *.log
+
+# iOS 工程由 CI 生成
+game/build/
