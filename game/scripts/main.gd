@@ -136,6 +136,12 @@ var lan_started := false
 var lan_send_total := 0
 var lan_send_i := 0
 var lan_map_tries := 0
+var lan_save_ms := 0
+var bld_ro := false
+var ro_panel: PanelContainer
+var ro_title: Label
+var ro_sub: Label
+var lan_last_snap_ms := 0
 var lan_map_payload: PackedByteArray = PackedByteArray()
 const LAN_CHUNK := 48 * 1024
 var lan_host_line: Label
@@ -584,6 +590,26 @@ func _ready() -> void :
 				phase_t = TRANSITION
 				_apply_daylight()
 			_begin_pick()
+			if OS.has_environment("LANMIRROR"):
+				var sp: Vector2 = _lm_open_spot()
+				print("LANSPOT ", sp, " r=", sp.length())
+				remote = {"n": "对方", "c": [sp.x + 8.0, sp.y - 6.0, 96.0], "u": [[sp.x + 2.0, sp.y + 1.2, 0.0, 0, 1, "idle", 100.0], [sp.x + 3.8, sp.y + 3.0, 0.0, 1, 2, "work", 72.0], [sp.x - 2.2, sp.y - 1.4, 0.0, 2, 3, "guard", 55.0], [sp.x - 4.4, sp.y + 2.8, 0.0, 3, 4, "idle", 100.0]], "s": [[sp.x - 6.0, sp.y + 4.4, 0.0, "tower"], [sp.x + 5.6, sp.y + 5.0, 0.0, "wall"], [sp.x + 6.6, sp.y - 3.2, 0.0, "gate"]]}
+				_lan_apply_remote()
+				if OS.has_environment("LANROBT"):
+					var nb: Dictionary = {}
+					var nd := 1e9
+					for b in buildings:
+						var bp2: Vector2 = Vector2(float(b["pos"].x), float(b["pos"].z))
+						var dd: float = bp2.distance_to(Vector2(float(remote["c"][0]), float(remote["c"][1])))
+						if dd < nd:
+							nd = dd
+							nb = b
+					remote["camp_pos"] = Vector2(float(nb["pos"].x), float(nb["pos"].z))
+					print("LANROB owned=", _lan_owned(nb), " dist=", nd, " workers=", nb.get("workers", 0))
+					_open_bld(nb)
+				cam_target = Vector3(sp.x + 0.8, 2.6, sp.y + 1.4)
+				cam_dist = 26.0
+				_update_camera()
 			await get_tree().create_timer(float(OS.get_environment("SHOTWAIT")) if OS.has_environment("SHOTWAIT") else 3.0).timeout
 			await RenderingServer.frame_post_draw
 			var im2 := get_viewport().get_texture().get_image()
@@ -7031,6 +7057,14 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.31", "items": [
+		"队友的标识终于看得见了：小队胶囊、血条、头顶「对方」标签、防御塔/围墙/大门全部补上灰色模型，整体比自己的一方小一半，一眼能分出谁是谁", 
+		"之前对方的防御塔显示成一个方块、其它设施干脆没有模型——现在塔是带顶板和枪管的圆塔，围墙和大门按真实尺寸出块，营地范围环也缩小到一半", 
+		"对面的东西只能看不能动：点对方的楼会弹出只读面板，标题写「对方 · xxx」、注明归属和「只能查看」，里面所有按钮都灰掉（派驻、召回、优先级、拆除这些点了也只会提示不能操作）", 
+		"对方的哨塔、围墙、大门也能点开只读信息卡；对方的队员点不到、选不中，也不会被派出去搜刮对方的营地楼", 
+		"联机对局每 3 分钟自动保存一次（房主和客户端各自存到自己那一格），不用再担心打到一半崩了从头来", 
+		"房主退出或断线后，客户端会自动结束对局并回到联机面板，显示「房主已经退出 / 断线，房间已关闭」，不再傻留在游戏里", 
+	]},
 	{"v": "8.30", "items": [
 		"修「客户端生成到一半，房主看到对方离开了房间」：ENet 默认 30 秒没回包就判掉线，客户端拼 5MB 地图时主线程卡一阵就被误杀。现在把联机超时放宽到两分钟，并把植被/街道杂物这些大块生成拆成多帧出（期间照常收发心跳）", 
 		"掉线的判定和提示更准：真的断开才提示，生成慢不会再被当成离开房间", 
@@ -10324,7 +10358,8 @@ func _struct_convert() -> void :
 	_save_game()
 
 func _open_bld(b: Dictionary) -> void :
-	if _lan_blocked_bld(b):
+	bld_ro = _lan_owned(b)
+	if not bld_ro and _lan_blocked_bld(b):
 		return
 	_close_struct()
 	focus_bld = b
@@ -10333,21 +10368,31 @@ func _open_bld(b: Dictionary) -> void :
 
 func _close_bld() -> void :
 	focus_bld = {}
+	bld_ro = false
 	bld_panel.visible = false
 
 func _panel_add_worker() -> void :
+	if bld_ro:
+		_toast("对方的建筑只能查看，不能操作")
+		return
 	if focus_bld.is_empty():
 		return
 	if _assign_worker(focus_bld):
 		_refresh_bld_panel()
 
 func _panel_remove_worker() -> void :
+	if bld_ro:
+		_toast("对方的建筑只能查看，不能操作")
+		return
 	if focus_bld.is_empty():
 		return
 	_release_worker(focus_bld)
 	_refresh_bld_panel()
 
 func _panel_recall() -> void :
+	if bld_ro:
+		_toast("对方的建筑只能查看，不能操作")
+		return
 	if focus_bld.is_empty():
 		return
 	while int(focus_bld["workers"]) > 0:
@@ -10355,6 +10400,9 @@ func _panel_recall() -> void :
 	_refresh_bld_panel()
 
 func _panel_set_prio(v: int) -> void :
+	if bld_ro:
+		_toast("对方的建筑只能查看，不能操作")
+		return
 	if focus_bld.is_empty():
 		return
 	focus_bld["prio"] = v
@@ -10503,12 +10551,27 @@ func _refresh_bld_panel() -> void :
 		bld_title.text = "已废弃"
 	else:
 		bld_title.text = "可搜刮建筑"
+	if bld_ro:
+		bld_title.text = "对方 · " + bld_title.text
+		bld_title.add_theme_color_override("font_color", Color(0.72, 0.73, 0.75))
+		bld_sub.text = "对方归属（%s）· 只能查看，不能操作" % str(remote.get("n", "对方"))
+		bld_sub.add_theme_color_override("font_color", Color(0.66, 0.67, 0.69))
+	else:
+		bld_title.remove_theme_color_override("font_color")
+		bld_sub.remove_theme_color_override("font_color")
+	for rb in bld_panel.find_children("*", "Button", true, false):
+		var rbt := rb as Button
+		if rbt == null:
+			continue
+		if rbt.text == "✕" or rbt.text == "?":
+			continue
+		rbt.disabled = bld_ro
 
 	bld_squad_badge.text = "%d/4" % int(focus_bld["workers"])
 	if bool(focus_bld.get("breached", false)):
-		bld_title.text = "门窗已破 · 已废弃"
-		bld_title.add_theme_color_override("font_color", Color(0.96, 0.3, 0.24))
-	else:
+		bld_title.text = "对方 · 门窗已破" if bld_ro else "门窗已破 · 已废弃"
+		bld_title.add_theme_color_override("font_color", Color(0.72, 0.73, 0.75) if bld_ro else Color(0.96, 0.3, 0.24))
+	elif not bld_ro:
 		bld_title.remove_theme_color_override("font_color")
 
 	bld_thumb.texture = _bld_thumbnail(focus_bld)
@@ -11004,6 +11067,8 @@ func _switch_bgm(path: String) -> void :
 
 
 func _save_game() -> void :
+	if active_save_path == "":
+		return
 	if day > best_day:
 		best_day = day
 		_record_save()
@@ -12373,6 +12438,20 @@ func _process(delta: float) -> void :
 			_lan_send_snap()
 			_lan_flush_z_dmg()
 			_lan_host_flush_z_out()
+		if lan_started and phase == "day":
+			var now_ms: int = Time.get_ticks_msec()
+			if lan_save_ms == 0:
+				lan_save_ms = now_ms
+			elif now_ms - lan_save_ms >= 180000:
+				lan_save_ms = now_ms
+				_save_game()
+				_toast("联机进度已自动保存")
+			if lan_role == 2:
+				if lan_last_snap_ms == 0:
+					lan_last_snap_ms = now_ms
+				elif now_ms - lan_last_snap_ms > 6000:
+					lan_last_snap_ms = now_ms
+					_lan_host_gone()
 
 func _zombies_tick(delta: float) -> void :
 	if _lan_is() and lan_role == 2:
@@ -12862,6 +12941,9 @@ func _select_squad(i: int) -> void :
 	_center_selection_if_needed()
 
 func _squad_enter(b: Dictionary) -> void :
+	if _lan_owned(b):
+		_toast("这是对方的营地，不能动")
+		return
 	if selected_units.is_empty():
 		_toast("先选中一队（点左下角队名）")
 		return
@@ -13907,6 +13989,20 @@ func _pick_3d(sp: Vector2) -> Dictionary:
 				kind = "tower"
 				res = {"t": t}
 
+	# 对方的设施只做只读查询（本地人点不着、也不能下命令）
+	if remote_structs.size() > 0 and remote_root != null and is_instance_valid(remote_root):
+		for ri in range(remote_structs.size()):
+			var rn2: Node3D = remote_structs[ri]
+			if not is_instance_valid(rn2):
+				continue
+			var ra2: AABB = _global_aabb(rn2)
+			if ra2.size != Vector3.ZERO:
+				var tr2: float = _ray_aabb(origin, dir, ra2.get_center(), ra2.size * 0.5)
+				if tr2 < best_t:
+					best_t = tr2
+					kind = "rstruct"
+					res = {"rk": str(rn2.get_meta("k", ""))}
+
 	for b in buildings:
 		var tb2: float = INF
 		if b.has("poly"):
@@ -14122,6 +14218,8 @@ func _handle_tap(sp: Vector2) -> void :
 			_open_struct(pk["st"])
 		"tower":
 			_open_tower(pk["t"])
+		"rstruct":
+			_open_ro_panel("对方 · " + _struct_display_name(str(pk.get("rk", ""))), "对方建造的设施，只能查看")
 		"building":
 			if not selected_units.is_empty():
 				var bb2: Dictionary = pk["b"]
@@ -19828,7 +19926,7 @@ func _lan_close() -> void:
 	lan_pick_for_host = false
 	_lan_clear_remote()
 
-func _lan_relax_timeout() -> void:
+func _lan_relax_timeout(wide := true) -> void:
 	var pp: ENetMultiplayerPeer = multiplayer.multiplayer_peer as ENetMultiplayerPeer
 	if pp == null:
 		return
@@ -19842,7 +19940,7 @@ func _lan_relax_timeout() -> void:
 		if ep != null:
 			# 默认 30 秒不回包就断线；另一端生成 5MB 地图时主线程会卡一阵，
 			# 手机/平板上很容易被误判成"对方离开了房间"。
-			ep.set_timeout(96, 5000, 120000)
+			ep.set_timeout(96 if wide else 24, 5000, 120000 if wide else 30000)
 
 func _lan_on_peer_in(id: int) -> void:
 	lan_conn += 1
@@ -19877,11 +19975,20 @@ func _lan_on_join_fail() -> void:
 
 func _lan_on_host_left() -> void:
 	print("LAN_HOST_LEFT")
-	lan_status = "房主断开了"
-	_toast("房主断开了连接")
-	lan_role = 0
-	multiplayer.multiplayer_peer = null
+	_lan_host_gone()
+
+func _lan_host_gone() -> void :
+	if lan_role != 2:
+		return
+	_toast("房主已经退出 / 断线，回到联机界面")
+	time_scale = 0.0
+	_lan_close()
 	_lan_clear_remote()
+	lan_status = "房主已经退出 / 断线，房间已关闭"
+	if lan_panel == null:
+		_lan_build_panel()
+	lan_panel.visible = true
+	_lan_refresh_panel()
 
 # ---------------- RPC：握手 ----------------
 
@@ -20075,6 +20182,11 @@ func _lan_gen_remote_map(path: String) -> void:
 		map_size_m = float(mm["size"])
 	current_map_json = path
 	current_city_file = path
+	if active_save_path == "":
+		active_world_id = _next_world_id()
+		active_save_path = _world_file(active_world_id)
+		if map_name == "":
+			map_name = "联机·" + lan_name
 	await _gen_city_osm(path)
 	lan_client_ready = true
 	lan_client_map_ok = true
@@ -20187,6 +20299,8 @@ func _lan_ui_start() -> void :
 		_toast("对方还没就绪，等对方生成完地图")
 		return
 	lan_started = true
+	lan_last_snap_ms = Time.get_ticks_msec()
+	_lan_relax_timeout(false)
 	var rid := _lan_peer_id()
 	net_start.rpc_id(rid)
 	print("LAN_START_SENT save=", lan_from_save)
@@ -20239,6 +20353,8 @@ func _lan_start_no_pick() -> void:
 func net_start() -> void:
 	print("LAN_START_RECV")
 	lan_started = true
+	lan_last_snap_ms = Time.get_ticks_msec()
+	_lan_relax_timeout(false)
 	_lan_hide_panel_and_pick()
 	if OS.has_environment("LANCLIENT"):
 		await get_tree().create_timer(1.0).timeout
@@ -20321,12 +20437,39 @@ var remote_from := 0
 @rpc("any_peer", "call_remote", "unreliable")
 func net_snap(snap: Dictionary) -> void:
 	remote.merge(snap, true)
+	lan_last_snap_ms = Time.get_ticks_msec()
 	remote_from = lan_role
 	_lan_apply_stock(snap.get("sv", {}))
 	remote_snap_n += 1
 	if remote_snap_n % 40 == 1:
 		print("LAN_SNAP recv n=", remote_snap_n, " units=", (snap.get("u", []) as Array).size(), " structs=", (snap.get("s", []) as Array).size())
 	_lan_apply_remote()
+
+func _lm_open_spot() -> Vector2:
+	var best := Vector2(0.0, -40.0)
+	var bestc := -1.0
+	for r in range(14, 156, 5):
+		for ai in range(0, 360, 12):
+			var a: float = deg_to_rad(float(ai))
+			var p := Vector2(cos(a) * float(r), sin(a) * float(r))
+			if _in_river(Vector3(p.x, 0.0, p.y)):
+				continue
+			if absf(_river_cx(p.y) - p.x) < _river_w(p.y) * 0.5 + 5.0:
+				continue
+			var c := 999.0
+			for b in buildings:
+				var bp: Vector2 = Vector2(float(b["pos"].x), float(b["pos"].z))
+				var d: float = bp.distance_to(p) - float(b["rad"])
+				if d < c:
+					c = d
+					if c < 9.0:
+						break
+			if c > bestc:
+				bestc = c
+				best = p
+				if c > 42.0:
+					return p
+	return best
 
 func _lan_apply_remote() -> void:
 	if remote_root == null or not is_instance_valid(remote_root):
@@ -20356,7 +20499,7 @@ func _lan_apply_remote() -> void:
 			if n.has_meta("body"):
 				var bd: Variant = n.get_meta("body")
 				if bd is MeshInstance3D and is_instance_valid(bd):
-					(bd as MeshInstance3D).material_override = _lan_col_mat(_lan_state_col(stv, hpv))
+					(bd as MeshInstance3D).material_override = _lan_remote_mat()
 			if n.has_meta("bar"):
 				var bq: Variant = n.get_meta("bar")
 				if bq is MeshInstance3D and is_instance_valid(bq):
@@ -20364,7 +20507,7 @@ func _lan_apply_remote() -> void:
 					(bq as Node3D).scale = Vector3(sc, 1.0, 1.0)
 					var mt: StandardMaterial3D = (bq as MeshInstance3D).material_override as StandardMaterial3D
 					if mt != null:
-						mt.albedo_color = Color(0.42, 0.86, 0.46) if sc > 0.45 else Color(0.88, 0.34, 0.22)
+						mt.albedo_color = Color(0.62, 0.63, 0.66) if sc > 0.45 else Color(0.88, 0.34, 0.22)
 	var ss: Array = remote.get("s", [])
 	while remote_structs.size() < ss.size():
 		remote_structs.append(_lan_make_struct_mirror())
@@ -20391,6 +20534,11 @@ func _lan_apply_remote() -> void:
 		if remote_camp_lbl != null and is_instance_valid(remote_camp_lbl):
 			var chp: float = float(cp[2]) if cp.size() >= 3 else 100.0
 			remote_camp_lbl.text = "%s  %d%%" % [str(remote.get("n", "对方营地")), int(clampf(chp, 0.0, 100.0))]
+	if OS.has_environment("LANMIRROR"):
+		print("LANMIRROR units=%d structs=%d rootvis=%s camt=%s camd=%.1f cam_size=%.1f" % [remote_units.size(), remote_structs.size(), str(remote_root.visible), str(cam_target), cam_dist, cam.size])
+		for u3 in remote_units:
+			if is_instance_valid(u3):
+				print("  U pos=", u3.global_position, " vis=", u3.visible)
 
 func _lan_state_col(st_str: String, hp_v: float) -> Color:
 	if hp_v <= 12.0:
@@ -20423,10 +20571,10 @@ func _lan_remote_mat() -> StandardMaterial3D:
 	if remote_mat != null:
 		return remote_mat
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.34, 0.52, 0.78)
+	m.albedo_color = Color(0.50, 0.51, 0.535)
 	m.roughness = 0.55
 	m.emission_enabled = true
-	m.emission = Color(0.06, 0.10, 0.18)
+	m.emission = Color(0.028, 0.029, 0.032)
 	remote_mat = m
 	return m
 
@@ -20435,68 +20583,94 @@ func _lan_make_unit_mirror() -> Node3D:
 	remote_root.add_child(n)
 	var body := MeshInstance3D.new()
 	var cm := CapsuleMesh.new()
-	cm.radius = 0.36
-	cm.height = 1.65
+	cm.radius = 0.18
+	cm.height = 0.82
 	body.mesh = cm
-	body.position = Vector3(0, 0.85, 0)
+	body.position = Vector3(0, 0.42, 0)
 	body.material_override = _lan_remote_mat()
-	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	n.add_child(body)
 	n.set_meta("body", body)
 	var bar := MeshInstance3D.new()
 	var qm := QuadMesh.new()
-	qm.size = Vector2(0.78, 0.10)
+	qm.size = Vector2(0.40, 0.05)
 	bar.mesh = qm
 	var bm := StandardMaterial3D.new()
-	bm.albedo_color = Color(0.42, 0.86, 0.46)
+	bm.albedo_color = Color(0.72, 0.74, 0.76)
 	bm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	bm.no_depth_test = true
 	bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	bar.material_override = bm
-	bar.position = Vector3(0, 2.42, 0)
+	bar.position = Vector3(0, 1.22, 0)
 	n.add_child(bar)
 	n.set_meta("bar", bar)
 	var lb := Label3D.new()
-	lb.text = "友"
-	lb.font_size = 48
-	lb.pixel_size = 0.010
+	lb.text = "对方"
+	lb.font = load("res://fonts/cjk.otf")
+	lb.font_size = 30
+	lb.pixel_size = 0.0092
 	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lb.no_depth_test = true
-	lb.modulate = Color(0.62, 0.80, 1.0)
-	lb.outline_size = 10
-	lb.position = Vector3(0, 2.15, 0)
+	lb.modulate = Color(0.82, 0.83, 0.86)
+	lb.outline_size = 12
+	lb.outline_modulate = Color(0.05, 0.05, 0.06)
+	lb.position = Vector3(0, 1.58, 0)
 	n.add_child(lb)
 	return n
 
 func _lan_make_struct_mirror() -> Node3D:
 	var n := Node3D.new()
 	remote_root.add_child(n)
-	var b := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3.ONE
-	b.mesh = bm
-	b.position = Vector3(0, 0.5, 0)
-	b.material_override = _lan_remote_mat()
-	b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	n.add_child(b)
 	return n
 
 func _lan_reshape_struct(n: Node3D, kind: String, idx: int) -> void:
-	var sz: Vector3 = GHOST_SIZES.get(kind, Vector3(2.0, 2.0, 2.0))
-	var key := kind
-	if idx < remote_struct_key.size() and str(remote_struct_key[idx]) == key and str(n.get_meta("k", "")) == key:
+	if idx < remote_struct_key.size() and str(remote_struct_key[idx]) == kind and str(n.get_meta("k", "")) == kind:
 		return
 	if idx >= remote_struct_key.size():
 		remote_struct_key.resize(idx + 1)
-	remote_struct_key[idx] = key
-	n.set_meta("k", key)
+	remote_struct_key[idx] = kind
+	n.set_meta("k", kind)
 	for ch in n.get_children():
-		if ch is MeshInstance3D:
-			var mi: MeshInstance3D = ch
-			var bm: BoxMesh = mi.mesh
-			if bm != null:
-				bm.size = sz
-			mi.position = Vector3(0, sz.y * 0.5, 0)
+		ch.queue_free()
+	var mat := _lan_remote_mat()
+	if kind == "tower":
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 1.12
+		cyl.bottom_radius = 1.42
+		cyl.height = 4.2
+		var mi := MeshInstance3D.new()
+		mi.mesh = cyl
+		mi.position = Vector3(0, 2.1, 0)
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		n.add_child(mi)
+		var bx := BoxMesh.new()
+		bx.size = Vector3(2.62, 0.48, 2.62)
+		var mi2 := MeshInstance3D.new()
+		mi2.mesh = bx
+		mi2.position = Vector3(0, 4.45, 0)
+		mi2.material_override = mat
+		n.add_child(mi2)
+		var gm := CylinderMesh.new()
+		gm.top_radius = 0.10
+		gm.bottom_radius = 0.16
+		gm.height = 1.7
+		var mi3 := MeshInstance3D.new()
+		mi3.mesh = gm
+		mi3.rotation_degrees = Vector3(90, 0, 0)
+		mi3.position = Vector3(0, 5.35, 0.5)
+		mi3.material_override = mat
+		n.add_child(mi3)
+		return
+	var sz: Vector3 = GHOST_SIZES.get(kind, Vector3(2.0, 2.0, 2.0))
+	var b := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = sz
+	b.mesh = bm
+	b.position = Vector3(0, sz.y * 0.5, 0)
+	b.material_override = mat
+	b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	n.add_child(b)
 
 func _lan_build_camp_mark() -> void:
 	if remote_root == null or not is_instance_valid(remote_root):
@@ -20512,27 +20686,28 @@ func _lan_build_camp_mark() -> void:
 	remote_camp_mark.position = Vector3(p2.x, 0, p2.y)
 	var ring := MeshInstance3D.new()
 	var tm := TorusMesh.new()
-	tm.inner_radius = 12.4
-	tm.outer_radius = 13.2
+	tm.inner_radius = 6.2
+	tm.outer_radius = 6.7
 	tm.rings = 36
 	tm.ring_segments = 8
 	ring.mesh = tm
 	ring.position = Vector3(0, 0.10, 0)
 	var rm := StandardMaterial3D.new()
-	rm.albedo_color = Color(0.30, 0.50, 0.86)
+	rm.albedo_color = Color(0.44, 0.455, 0.48)
 	rm.emission_enabled = true
-	rm.emission = Color(0.10, 0.18, 0.34)
+	rm.emission = Color(0.028, 0.028, 0.032)
 	ring.material_override = rm
 	remote_camp_mark.add_child(ring)
 	var lb := Label3D.new()
 	lb.text = str(remote.get("n", "对方营地"))
-	lb.font_size = 64
-	lb.pixel_size = 0.011
+	lb.font = load("res://fonts/cjk.otf")
+	lb.font_size = 34
+	lb.pixel_size = 0.0058
 	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lb.no_depth_test = true
-	lb.modulate = Color(0.66, 0.84, 1.0)
-	lb.outline_size = 12
-	lb.position = Vector3(0, 9.0, 0)
+	lb.modulate = Color(0.74, 0.75, 0.77)
+	lb.outline_size = 10
+	lb.position = Vector3(0, 5.2, 0)
 	remote_camp_mark.add_child(lb)
 	remote_camp_lbl = lb
 
@@ -20822,7 +20997,10 @@ func _lan_ui_begin() -> void:
 	_lan_begin_as_host()
 
 func _lan_ui_back() -> void:
+	var in_game: bool = phase == "day" or phase == "pick" or phase == "over"
 	_lan_close_panel()
+	if in_game:
+		_back_to_menu()
 
 func _lan_refresh_panel() -> void:
 	if lan_info == null or not is_instance_valid(lan_info):
@@ -20908,6 +21086,61 @@ func net_lock(id: int) -> void:
 	var lb: Dictionary = bv
 	lb["peer_lock_until"] = Time.get_ticks_msec() / 1000.0 + 50.0
 	print("LAN_LOCK ", id)
+
+func _struct_display_name(k: String) -> String:
+	if k == "tower":
+		return "哨塔"
+	var dd: Dictionary = BUILD_DEFS.get(k, {})
+	if dd.is_empty():
+		return "设施"
+	return str(dd.get("name", "设施"))
+
+func _open_ro_panel(title: String, sub: String) -> void:
+	if ro_panel == null or not is_instance_valid(ro_panel):
+		ro_panel = PanelContainer.new()
+		ro_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+		ro_panel.offset_left = 12
+		ro_panel.offset_right = 372
+		ro_panel.offset_top = -190
+		ro_panel.offset_bottom = -12
+		ro_panel.add_theme_stylebox_override("panel", _panel_style(0.96))
+		ui_root.add_child(ro_panel)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 6)
+		ro_panel.add_child(v)
+		var hr := HBoxContainer.new()
+		v.add_child(hr)
+		ro_title = Label.new()
+		ro_title.add_theme_font_size_override("font_size", 19)
+		ro_title.add_theme_color_override("font_color", Color(0.74, 0.75, 0.77))
+		ro_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hr.add_child(ro_title)
+		hr.add_child(_small_btn("✕", func(): ro_panel.visible = false, 40, 30))
+		ro_sub = Label.new()
+		ro_sub.add_theme_font_size_override("font_size", 14)
+		ro_sub.add_theme_color_override("font_color", Color(0.62, 0.64, 0.64))
+		ro_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(ro_sub)
+		var own := Label.new()
+		own.name = "Owner"
+		own.add_theme_font_size_override("font_size", 14)
+		own.add_theme_color_override("font_color", Color(0.58, 0.60, 0.62))
+		v.add_child(own)
+	ro_title.text = title
+	ro_sub.text = sub
+	var ow: Label = ro_panel.find_child("Owner", true, false) as Label
+	if ow != null:
+		ow.text = "归属：" + str(remote.get("n", "对方")) + "（只读）"
+	ro_panel.visible = true
+
+func _lan_owned(b: Dictionary) -> bool:
+	if remote.is_empty():
+		return false
+	var cpv: Variant = remote.get("camp_pos", null)
+	if cpv == null:
+		return false
+	var rcp: Vector2 = cpv
+	return Vector2(float(b["pos"].x), float(b["pos"].z)).distance_to(rcp) < 14.0
 
 func _lan_blocked_bld(b: Dictionary) -> bool:
 	if not _lan_is():
