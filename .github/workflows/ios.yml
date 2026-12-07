@@ -128,7 +128,7 @@ jobs:
           zip -qry "DeadBlock_${IOSVER}_iOS_unsigned.ipa" Payload
           rm -rf Payload
           ls -lh .
-          du -h "DeadBlock_${VERSION}_unsigned.ipa"
+          du -h "DeadBlock_${IOSVER}_iOS_unsigned.ipa"
 
       - name: 上传结果
         uses: actions/upload-artifact@v4
