@@ -1,0 +1,122 @@
+name: 打包 iOS 未签名 ipa
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "game/**"
+      - ".github/workflows/ios.yml"
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 读版本号
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 'config/version=' game/project.godot | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "游戏版本 $VERSION"
+
+      - name: 下载 Godot 4.4.1 编辑器
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 -o godot.zip \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_macos.universal.zip
+          unzip -q godot.zip
+          chmod +x Godot.app/Contents/MacOS/Godot
+          ./Godot.app/Contents/MacOS/Godot --version
+
+      - name: 下载导出模板
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 -o tpl.tpz \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz
+          TPLDIR="$HOME/Library/Application Support/Godot/export_templates"
+          mkdir -p "$TPLDIR"
+          unzip -q tpl.tpz -d tpl
+          rm -rf "$TPLDIR/4.4.1.stable"
+          mv tpl/templates "$TPLDIR/4.4.1.stable"
+          ls "$TPLDIR/4.4.1.stable" | head -5
+
+      - name: 导入资源
+        run: |
+          set -euo pipefail
+          ./Godot.app/Contents/MacOS/Godot --headless --path game --import --quit-after 1 || true
+          ./Godot.app/Contents/MacOS/Godot --headless --path game --import
+
+      - name: 导出 Xcode 工程
+        run: |
+          set -euo pipefail
+          rm -rf game/build/ios
+          mkdir -p game/build/ios
+          ./Godot.app/Contents/MacOS/Godot --headless --path game \
+            --export-release "iOS" build/ios/DeadBlock
+          echo "--- 导出结果"
+          ls -la game/build/ios
+          test -d game/build/ios/DeadBlock.xcodeproj
+
+      - name: 编译（完全跳过签名）
+        run: |
+          set -euo pipefail
+          cd game/build/ios
+          xcodebuild \
+            -project DeadBlock.xcodeproj \
+            -scheme DeadBlock \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ../dd \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            IPHONEOS_DEPLOYMENT_TARGET=14.0 \
+            build 2>&1 | tail -40
+
+      - name: 修 Info.plist（中文名 + 双向横屏 + 最低版本）
+        run: |
+          set -euo pipefail
+          APP="game/build/dd/Build/Products/Release-iphoneos/DeadBlock.app"
+          test -d "$APP"
+          PB=/usr/libexec/PlistBuddy
+          $PB -c 'Set :CFBundleDisplayName 末日街区' "$APP/Info.plist" || \
+            $PB -c 'Add :CFBundleDisplayName string 末日街区' "$APP/Info.plist"
+          $PB -c "Delete :CFBundleIcons" "$APP/Info.plist" >/dev/null 2>&1 || true
+          for k in UISupportedInterfaceOrientations 'UISupportedInterfaceOrientations~ipad'; do
+            $PB -c "Delete :$k" "$APP/Info.plist" >/dev/null 2>&1 || true
+            $PB -c "Add :$k array" "$APP/Info.plist"
+            $PB -c "Add :$k:0 string UIInterfaceOrientationLandscapeLeft" "$APP/Info.plist"
+            $PB -c "Add :$k:1 string UIInterfaceOrientationLandscapeRight" "$APP/Info.plist"
+          done
+          $PB -c 'Set :MinimumOSVersion 14.0' "$APP/Info.plist" || true
+          echo "--- 关键字段"
+          $PB -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          $PB -c 'Print :CFBundleDisplayName' "$APP/Info.plist"
+          $PB -c 'Print :MinimumOSVersion' "$APP/Info.plist"
+          ls -la "$APP" | head -20
+
+      - name: 打包 ipa
+        run: |
+          set -euo pipefail
+          rm -rf out && mkdir -p out/Payload
+          cp -R "game/build/dd/Build/Products/Release-iphoneos/DeadBlock.app" out/Payload/
+          cd out
+          zip -qry "DeadBlock_${VERSION}_unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh .
+          du -h "DeadBlock_${VERSION}_unsigned.ipa"
+
+      - name: 上传结果
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeadBlock-${{ env.VERSION }}-unsigned-ipa
+          path: out/DeadBlock_*_unsigned.ipa
+          retention-days: 14
