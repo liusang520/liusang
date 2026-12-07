@@ -1,0 +1,22 @@
+末日街区 Dead Block —— 素材来源与授权
+
+一、3D 模型（Kenney.nl，Creative Commons CC0，可商用、署名自愿）
+1) City Kit (Commercial) 2.1 —— 建筑 19 个 GLB（商业楼 + 摩天楼）
+   https://kenney.nl/assets/city-kit-commercial
+2) Survival Kit —— 道具/工具 15 个 GLB（帐篷、篝火、木箱、油桶、栅栏、工作台、斧头、锤子、路牌、原木、石块等）
+   https://kenney.nl/assets/survival-kit
+3) Blocky Characters 2.0 —— 人物 18 个 GLB（幸存者）
+   https://kenney.nl/assets/blocky-characters
+
+二、丧尸模型（自制，本项目原创）
+zombie_walker / zombie_runner / zombie_brute 三种，低多边形，由工程内 tools/make_zombies.py 程序化生成，
+与上述方块风格统一，不涉及任何第三方版权。
+
+三、音频（AI 生成，本项目原创，可商用）
+day_bgm.wav 白天氛围音乐 / night_bgm.wav 夜间氛围音乐 / shot.wav 枪声 / build.wav 建造音效 / groan.wav 丧尸低吼
+
+四、字体
+Noto Sans SC —— SIL Open Font License 1.1
+https://github.com/googlefonts/noto-cjk
+
+未使用任何原作《Infection Free Zone》的美术资源；玩法致敬，场景、代码与角色全部原创。

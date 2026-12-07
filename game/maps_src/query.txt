@@ -1,0 +1,8 @@
+[out:json][timeout:90];
+(
+ way["building"](BBOX);
+ way["highway"](BBOX);
+ way["waterway"](BBOX);
+ way["natural"="water"](BBOX);
+);
+out geom;

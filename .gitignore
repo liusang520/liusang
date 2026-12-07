@@ -1,0 +1,7 @@
+# 构建产物 / 工具链 / 沙盒临时目录都不进仓库
+game/build/
+game/.godot/
+.work/
+toolchain/
+.tmp-tool-results/
+*.log

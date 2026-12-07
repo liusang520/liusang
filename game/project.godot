@@ -1,0 +1,55 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="末日街区 Dead Block"
+config/version="8.26"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.4", "Forward Plus")
+config/icon="res://icon.png"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=0
+
+[input_devices]
+
+pointing/emulate_touch_from_mouse=true
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="forward_plus"
+anti_aliasing/quality/msaa_3d=0
+textures/vram_compression/import_etc2_astc=true
+lights_and_shadows/directional_shadow/size=1024
+lights_and_shadows/positional_shadow/atlas_size=1024
+global_illumination/sdfgi/probe_ray_count=1
+environment/defaults/default_clear_color=Color(0.13, 0.16, 0.21, 1)
+; 3D 渲染分辨率缩放，FSR 上采样保帧率
+scaling_3d/mode=0
+scaling_3d/scale=0.8
+scaling_3d/fsr_sharpness=0.2
+; SSAO 半分辨率、低档
+environment/ssao/half_size=true
+environment/ssao/quality=1
+environment/ssao/blur_passes=2
+; 体积雾降低 froxel 网格，移动端减负
+environment/volumetric_fog/volume_size=32
+environment/volumetric_fog/volume_depth=32
+environment/volumetric_fog/use_filter=1
+; SSR 移动端默认关闭，性能优先
+environment/screen_space_reflection/roughness_quality=0
+; 辉光快速上采样
+environment/glow/upscale_mode=0
+
+[physics]
+
+common/physics_ticks_per_second=60
