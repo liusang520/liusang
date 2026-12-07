@@ -26,9 +26,15 @@ jobs:
       - name: iOS 专用渲染设置（A9/A10 等老 GPU 不支持 Forward+）
         run: |
           set -euo pipefail
-          sed -i 's|renderer/rendering_method="forward_plus"|renderer/rendering_method="gl_compatibility"|' game/project.godot
-          sed -i 's|renderer/rendering_method.mobile="forward_plus"|renderer/rendering_method.mobile="gl_compatibility"|' game/project.godot
-          grep -n "rendering_method" game/project.godot
+          python3 - <<'PY'
+          import re
+          p = "game/project.godot"
+          s = open(p, encoding="utf-8").read()
+          s = s.replace('renderer/rendering_method="forward_plus"', 'renderer/rendering_method="gl_compatibility"')
+          s = s.replace('renderer/rendering_method.mobile="forward_plus"', 'renderer/rendering_method.mobile="gl_compatibility"')
+          open(p, "w", encoding="utf-8").write(s)
+          print([l for l in s.splitlines() if "rendering_method" in l])
+          PY
 
       - name: 下载 Godot 4.4.1 编辑器
         run: |
