@@ -7843,7 +7843,13 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
-	{"v": "8.37", "items": [
+	{"v": "8.38", "items": [
+		"房主可以先开好房间、把地图加载好、自己直接进游戏（不用干等队友）", 
+		"队友随时进房：房主在后台把当前地图压缩分块推给他，队友本机生成同一座城后直接进游戏", 
+		"队友进游戏后房主立刻把当前进度同步过去：第几天、季节、资源、总部血量、建筑归属与库存、哨塔，看到的不是重新开的新局", 
+		"地图传输带断块重传和进度显示，手机上一口气灌十几包不再只收到第一块", 
+	]}
+	, {"v": "8.37", "items": [
 		"联机存档和单人存档彻底分开：联机时存档只写 user://lan_save.json（客户端写 lan_save_client.json），单机存档再也不会被联机进度覆盖", 
 		"房主开房可直接读回上次联机进度：同一张地图时自动加载（日夜/资源/总部血量/建筑归属与库存都在），不用重新选总部；队友一进房就实时同步房主当前地图 + 最新进度", 
 		"队友中途退出：他的小队下线消失，建筑/哨塔/总部标识留在图上（镜子，不参战不受攻击），房主可以继续玩；房主退出会通知队友一起退出，各自保存", 
@@ -21655,6 +21661,17 @@ func net_hello(nm: String) -> void:
 	lan_status = nm + " 已进房"
 	print("LAN_HELLO ", rid, " ", nm)
 	net_welcome.rpc_id(rid, lan_name, _lan_ip())
+	if lan_started and lan_host_map_ok and lan_src_path != "":
+		# 对局已经开着：不等面板操作，直接把当前地图后台推过去，推完再同步进度
+		lan_ally_name = nm
+		lan_client_map_ok = false
+		lan_map_tries = 0
+		net_lobby.rpc_id(rid, {"host_ok": true, "client_ok": false, "msg": "房主已开局，正在把当前地图发给你"})
+		lan_status = "队友 " + nm + " 中途进房，正在同步地图 …"
+		_lan_refresh_panel()
+		_toast("队友进来了，正在后台同步地图")
+		_lan_push_map({"path": lan_src_path, "meta": lan_src_meta})
+		return
 	net_lobby.rpc_id(rid, {"host_ok": lan_host_map_ok, "client_ok": false, "msg": "已进房，等房主生成并发送地图"})
 	lan_status = nm + " 已进房，点「生成地图并发送」"
 	_lan_refresh_panel()
@@ -21896,7 +21913,14 @@ func net_client_ready() -> void:
 			"tech": tech, "hp": camp_hp, "blds": bl, 
 			"ally": {"nm": lan_ally_name, "off": lan_ally_offline, "s": lan_ally_structs, "c": lan_ally_camp}, 
 		})
-	if lan_host_map_ok:
+	if lan_role == 1 and lan_started:
+		# 队友是中途进房：地图已在他那边生成完，直接让他进游戏并告诉他房主营地位置
+		net_start.rpc_id(multiplayer.get_remote_sender_id())
+		if camp_pos != Vector3.ZERO:
+			net_hq.rpc_id(multiplayer.get_remote_sender_id(), camp_pos.x, camp_pos.z, lan_name)
+		lan_status = "队友已同步完成，正在进入游戏"
+		print("LAN_MID_JOIN_START")
+	elif lan_host_map_ok:
 		lan_status = "双方都已就绪，可以开始游戏"
 	else:
 		lan_status = "对方地图已就绪（房主还在生成）"
@@ -21934,9 +21958,7 @@ func _lan_begin_as_host() -> void :
 	if lan_role != 1:
 		_toast("先创建房间")
 		return
-	if _lan_peer_id() <= 0:
-		_toast("还没有客户端连进来")
-		return
+	var solo_host: bool = _lan_peer_id() <= 0
 	if lan_started:
 		return
 	if lan_pick_for_host:
@@ -21959,7 +21981,8 @@ func _lan_begin_as_host() -> void :
 	var rid := _lan_peer_id()
 	lan_client_map_ok = false
 	lan_map_tries = 0
-	net_lobby.rpc_id(rid, {"host_ok": false, "client_ok": false, "msg": "房主正在准备地图，请稍候"})
+	if not solo_host:
+		net_lobby.rpc_id(rid, {"host_ok": false, "client_ok": false, "msg": "房主正在准备地图，请稍候"})
 	if not lan_world_ready:
 		lan_status = "生成地图中 …"
 		_lan_refresh_panel()
@@ -21979,7 +22002,8 @@ func _lan_begin_as_host() -> void :
 		if buildings.is_empty():
 			lan_status = "地图生成失败，重新选一次地图"
 			_lan_refresh_panel()
-			net_lobby.rpc_id(rid, {"host_ok": false, "client_ok": false, "msg": "房主地图生成失败，请等他重选地图"})
+			if not solo_host:
+				net_lobby.rpc_id(rid, {"host_ok": false, "client_ok": false, "msg": "房主地图生成失败，请等他重选地图"})
 			return
 		lan_world_ready = true
 		# 联机存档独立：同一张地图时，房主开房即可直接读回上次联机进度
@@ -21992,6 +22016,12 @@ func _lan_begin_as_host() -> void :
 					lan_src_label = "联机存档 · 第 %d 天" % day
 					_toast("已载入联机存档（第 %d 天）" % day)
 	lan_host_map_ok = true
+	if solo_host:
+		# 还没队友：地图自己先备好，等队友进房时再后台补发
+		lan_status = "地图已就绪（暂无队友，可以直接进游戏）"
+		_lan_refresh_panel()
+		print("LAN_MAP_READY_SOLO")
+		return
 	net_lobby.rpc_id(rid, {"host_ok": true, "client_ok": lan_client_map_ok, "msg": "房主地图已就绪，正在发送"})
 	lan_status = "发送地图 …"
 	_lan_refresh_panel()
@@ -22010,7 +22040,22 @@ func _lan_ui_start() -> void :
 		_toast("只有房主能开始游戏")
 		return
 	if _lan_peer_id() <= 0:
-		_toast("对方不在房间里")
+		# 房主可以先自己进游戏，队友稍后进房时再后台发地图 + 同步当前进度
+		if not lan_host_map_ok:
+			_toast("先点「发送地图」把地图准备好")
+			return
+		if lan_started:
+			return
+		lan_started = true
+		lan_save_ms = 0
+		lan_last_snap_ms = Time.get_ticks_msec()
+		print("LAN_START_SOLO_HOST")
+		if lan_from_save and camp_pos != Vector3.ZERO:
+			_lan_start_no_pick()
+			_toast("联机开始（单人先玩）· 第 %d 天，队友进房后自动同步" % day)
+		else:
+			_lan_hide_panel_and_pick()
+			_toast("联机开始（单人先玩），队友进房后自动同步地图与进度")
 		return
 	if not lan_host_map_ok:
 		_toast("先点「发送地图」")
@@ -22178,6 +22223,11 @@ func _lan_hud_tick() -> void:
 	var an: String = lan_peer_name if lan_peer_name != "" else lan_ally_name
 	if an == "":
 		an = "队友"
+	var never_joined: bool = (pid <= 0 and lan_peer_name == "" and lan_ally_name == "" and not lan_ally_offline)
+	if never_joined:
+		lan_hud_ally.text = "等待队友进房 …"
+		lan_hud_ally.add_theme_color_override("font_color", Color(0.92, 0.94, 0.96))
+		return
 	if pid > 0 and not lan_ally_offline:
 		var r: int = _lan_peer_rtt(pid)
 		lan_hud_ally.text = "%s  %s" % [an, ("%dms" % r) if r >= 0 else "在线"]
@@ -23091,9 +23141,12 @@ func _lan_refresh_panel() -> void:
 			ml = lan_src_label
 		lan_map_lbl.text = "地图：" + ml
 	if lan_btn_send != null and is_instance_valid(lan_btn_send):
-		lan_btn_send.disabled = not (lan_role == 1 and _lan_peer_id() > 0 and not lan_started)
+		# 没有队友时也能先把地图准备好（生成 + 读联机存档），队友进房时直接后台推给他
+		lan_btn_send.disabled = not (lan_role == 1 and not lan_started)
 	if lan_btn_start != null and is_instance_valid(lan_btn_start):
-		lan_btn_start.disabled = not (lan_role == 1 and lan_host_map_ok and lan_client_map_ok and _lan_peer_id() > 0 and not lan_started)
+		# 没有队友时也允许房主自己先开局（队友随时可以中途进房同步）
+		var _solo_can: bool = lan_role == 1 and lan_host_map_ok and _lan_peer_id() <= 0 and not lan_started
+		lan_btn_start.disabled = not (_solo_can or (lan_role == 1 and lan_host_map_ok and lan_client_map_ok and _lan_peer_id() > 0 and not lan_started))
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_lock(id: int) -> void:
