@@ -1138,6 +1138,8 @@ func _build_env() -> void :
 	# 软阴影：light_angular_distance>0 才会真正开 PCF/PCSS 软边，shadow_opacity 也才生效，
 	# 否则地面上的细长硬边黑线（雪地上一道道黑杠）压不下去
 	sun.light_angular_distance = 1.35
+	if OS.has_environment("NOSUNSHADOW"):
+		sun.shadow_enabled = false
 
 
 	moon = DirectionalLight3D.new()
@@ -2925,9 +2927,6 @@ func _extrude_building(poly: Array, height: float, wall_col: Color, roof_col: Co
 	# 楼体不再投太阳硬阴影（原来斜射时会在雪地上拉出一条条细长黑杠），
 	# 接地感交给贴地接触阴影（ContactAO）来兜，航拍反而更像《无感染区》
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var main_thin := _strip_long_thin(mi, 7.0, 0.045)
-	if main_thin > 0:
-		_main_thin_drop += main_thin
 	parent.add_child(mi)
 	if wq > 0:
 		stw.index()
@@ -4634,6 +4633,12 @@ func _probe_one(px: Vector2) -> void :
 func _build_contact_ao(parent: Node3D) -> void :
 	if OS.has_environment("NOAO"):
 		return
+	# 冬季（雪地）直接不做接触阴影：白底上任何一点暗片都会被看成"黑杠"，反而不真实。
+	if season == 3:
+		if ao_mmi != null and is_instance_valid(ao_mmi):
+			ao_mmi.queue_free()
+			ao_mmi = null
+		return
 	if ao_mmi != null and is_instance_valid(ao_mmi):
 		ao_mmi.queue_free()
 		ao_mmi = null
@@ -4643,11 +4648,13 @@ func _build_contact_ao(parent: Node3D) -> void :
 	quad.size = Vector2(1.0, 1.0)
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/contact_ao.gdshader")
-	var st: float = 0.95
+	# 雪地上"贴地一条条黑杠"的真凶就是这片接触阴影：原来强度 0.55~0.95、还比楼脚印大 5 米，
+	# 从高空斜看只剩沿楼边一条极细的暗带。改成很轻、并且贴齐楼脚印。
+	var st: float = 0.24
 	if quality_level <= 0:
-		st = 0.55
+		st = 0.16
 	elif quality_level == 1:
-		st = 0.8
+		st = 0.20
 	mat.set_shader_parameter("strength", st)
 	quad.material = mat
 	var mm := MultiMesh.new()
@@ -4660,7 +4667,7 @@ func _build_contact_ao(parent: Node3D) -> void :
 		var bd: Dictionary = buildings[i]
 		var p: Vector3 = bd["pos"]
 		var rad: float = float(bd.get("rad", 4.0))
-		var s: float = maxf(7.0, rad * 2.0 + 10.0)
+		var s: float = maxf(4.0, rad * 2.0 + 0.35)
 		mm.set_instance_transform(i, Transform3D(rb.scaled(Vector3(s, s, 1.0)), Vector3(p.x, 0.07, p.z)))
 	ao_mmi = MultiMeshInstance3D.new()
 	ao_mmi.name = "ContactAO"
@@ -7842,7 +7849,7 @@ const CHANGELOG: Array = [
 		"队友中途退出：他的小队下线消失，建筑/哨塔/总部标识留在图上（镜子，不参战不受攻击），房主可以继续玩；房主退出会通知队友一起退出，各自保存", 
 		"联机右上角新增小字：两名玩家名字 + 实时延迟 ms，在线绿字、离线白字", 
 		"联机自动存档改为每 1 分钟一次（不分昼夜），返回菜单时也会自动保存", 
-		"修雪地上一条条黑杠：清掉门窗/道具层里的退化细长三角面，阴影改软阴影 + 加大 bias，太阳阴影只在近距离/高画质开启", 
+		"修雪地上一条条黑杠：真凶是楼底那片「接触阴影」（AO）——强度过高、还比楼脚印大 5 米，斜看成了一条条黑杠；现在强度砍到 0.2~0.3 并贴齐楼脚印，雪地恢复干净", 
 		"哨塔存档补上守卫人数/枪型/血量，读档后不会变成没人不开火的空塔；读档恢复季节；换地图时清联机缓存", 
 	]}
 	, {"v": "8.36", "items": [
@@ -12590,7 +12597,7 @@ func _apply_daylight() -> void :
 	sky_mat.sky_horizon_color = NIGHT_SKY_HOR.lerp(DAY_SKY_HOR, f)
 
 	env.volumetric_fog_ambient_inject = lerp(0.28, 0.4, f)
-	if OS.has_environment("OFFSHADOW"):
+	if OS.has_environment("OFFSHADOW") or OS.has_environment("NOSUNSHADOW"):
 		sun.shadow_enabled = false
 		moon.shadow_enabled = false
 

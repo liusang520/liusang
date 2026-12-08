@@ -50,7 +50,9 @@ void fragment() {
 
 	float lum = dot(c, vec3(0.299, 0.587, 0.114));
 	vec3 vc = COLOR.rgb;
-	float gg = max(dot(vc, vec3(0.299, 0.587, 0.114)), 0.03);
+	// 顶点色缺失/-1 的多边形会给出纯黑 vc，tint 一乘整片糊成黑条（雪地上就是一道道黑杠），
+	// 这里给一个下限，缺色的片区按 0.55 的亮度走，至少不会黑
+	float gg = max(dot(vc, vec3(0.299, 0.587, 0.114)), 0.55);
 	vec3 tint = mix(vec3(1.0), vc / gg, tint_amt);
 
 	c = c * tint;
@@ -62,7 +64,7 @@ void fragment() {
 		vec3 sc = snow_col * (0.96 + 0.04 * h21(floor(w * 9.0)));
 		c = mix(c, sc, pile);
 	}
-	ALBEDO = c * bright;
+	ALBEDO = max(c * bright, vec3(0.055, 0.058, 0.062));
 	ROUGHNESS = clamp(rough - (lum - 0.4) * 0.12, 0.55, 1.0);
 	METALLIC = 0.0;
 	SPECULAR = 0.04;
