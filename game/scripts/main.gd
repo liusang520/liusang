@@ -10,15 +10,36 @@ const DAY_TIME := 300.0
 const NIGHT_TIME := 300.0
 const TRANSITION := 45.0
 const DAY_SUN := Color(1.0, 0.95, 0.85)
+const SNOW_LOOK := true
+const SNOW_TINT := Color(0.93, 0.95, 0.98)
+
+# ===== 四季（对标《无感染区》随季节换地表/屋顶）=====
+const SEASON_NAMES := ["春", "夏", "秋", "冬"]
+const SEASON_DAYS := 9
+var season := 3
+
+func _season_of_day(d: int) -> int:
+	# 第 1 天从冬天开始：冬 → 春 → 夏 → 秋，循环
+	return (int((d - 1) / SEASON_DAYS) + 3) % 4
+
+func _season_ground() -> Dictionary:
+	match season:
+		0:
+			return {"snow": 0.10, "tint": Color(0.86, 0.90, 0.82), "bright": 0.98, "veg": 0.5, "veg_col": Color(0.32, 0.46, 0.22), "cap": 0.0, "bld_bright": 0.80}
+		1:
+			return {"snow": 0.0, "tint": Color(0.80, 0.86, 0.74), "bright": 0.95, "veg": 0.78, "veg_col": Color(0.23, 0.43, 0.17), "cap": 0.0, "bld_bright": 0.76}
+		2:
+			return {"snow": 0.08, "tint": Color(0.88, 0.82, 0.69), "bright": 0.96, "veg": 0.42, "veg_col": Color(0.55, 0.43, 0.19), "cap": 0.0, "bld_bright": 0.80}
+	return {"snow": 1.0 if SNOW_LOOK else 0.0, "tint": Color(0.96, 0.975, 0.99), "bright": 1.08, "veg": 0.12, "veg_col": Color(0.42, 0.45, 0.43), "cap": 1.0, "bld_bright": 0.86}
 const NIGHT_SUN := Color(0.45, 0.55, 0.95)
-const DAY_AMB := Color(0.5, 0.55, 0.63)
+const DAY_AMB := Color(0.62, 0.67, 0.73)
 const NIGHT_AMB := Color(0.33, 0.37, 0.46)
 const DAY_BG := Color(0.09, 0.12, 0.16)
 const NIGHT_BG := Color(0.05, 0.06, 0.1)
-const DAY_FOG := Color(0.09, 0.11, 0.15)
-const NIGHT_FOG := Color(0.04, 0.05, 0.09)
-const DAY_SKY_TOP := Color(0.2, 0.34, 0.58)
-const DAY_SKY_HOR := Color(0.62, 0.7, 0.82)
+const DAY_FOG := Color(0.62, 0.66, 0.71)
+const NIGHT_FOG := Color(0.09, 0.11, 0.16)
+const DAY_SKY_TOP := Color(0.44, 0.56, 0.72)
+const DAY_SKY_HOR := Color(0.80, 0.84, 0.89)
 const NIGHT_SKY_TOP := Color(0.06, 0.09, 0.18)
 const NIGHT_SKY_HOR := Color(0.17, 0.21, 0.34)
 const TOWER_COST := 40
@@ -132,6 +153,12 @@ var lan_client_ready := false
 var lan_host_ready := false
 var lan_host_map_ok := false
 var lan_client_map_ok := false
+var lan_ally_offline := false
+var lan_ally_name := ""
+var lan_ally_structs: Array = []
+var lan_ally_camp: Array = []
+var lan_hud_me: Label = null
+var lan_hud_ally: Label = null
 var lan_started := false
 var lan_send_total := 0
 var lan_send_i := 0
@@ -239,7 +266,7 @@ var unit_rings: Array = []
 var time_scale := 1.0
 var focus_bld: Dictionary = {}
 var squads: Array = [[], [], [], [], []]
-var squad_weapon: Array = ["手枪", "手枪", "手枪", "手枪", "手枪"]
+var squad_weapon: Array = ["pistol", "pistol", "pistol", "pistol", "pistol"]
 var squad_order: Array = ["待命", "待命", "待命", "待命", "待命"]
 var sel_squad := -1
 var selected_squads: Array = []
@@ -282,6 +309,9 @@ var bld_grid: GridContainer
 var bld_addr: Label
 var bld_dims: Label
 var bld_squad_badge: Label
+var lbl_people: Label
+var bld_prof_lbl: Label
+var bld_prof_members: Label
 var btn_cancel_build: Button
 var st_panel: PanelContainer
 var st_title: Label
@@ -445,6 +475,9 @@ var pinch_mid_last := Vector2.ZERO
 
 var world_root: Node3D
 var ao_mmi: MultiMeshInstance3D
+var city_root: Node3D = null
+var _win_thin_drop := 0
+var _main_thin_drop := 0
 var fx_root: Node3D
 var sun: DirectionalLight3D
 var moon: DirectionalLight3D
@@ -599,6 +632,10 @@ func _ready() -> void :
 			map_lon = float(mm0["lon"])
 			map_size_m = float(mm0["size"])
 		await _gen_city_osm(cache0)
+		season = _season_of_day(day)
+		if OS.has_environment("SEASON"):
+			season = clampi(int(OS.get_environment("SEASON")), 0, 3)
+		_apply_season()
 		if OS.has_environment("PICKPHASE"):
 			if OS.has_environment("PICKDAY"):
 				phase = "day"
@@ -1038,9 +1075,9 @@ func _build_env() -> void :
 
 
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.48, 0.53, 0.58)
-	env.fog_light_energy = 0.5
-	env.fog_density = 0.0022
+	env.fog_light_color = Color(0.72, 0.76, 0.81)
+	env.fog_light_energy = 0.62
+	env.fog_density = 0.0019
 	env.fog_aerial_perspective = 0.5
 	env.fog_sky_affect = 0.2
 	env.fog_height = 6.0
@@ -1093,7 +1130,14 @@ func _build_env() -> void :
 	sun.directional_shadow_split_1 = 0.08
 	sun.directional_shadow_split_2 = 0.22
 	sun.directional_shadow_split_3 = 0.45
-	sun.shadow_blur = 1.1
+	# 阴影视差（shadow acne）：太阳斜射 + 阴影贴图 texel 太大时，地面会冒出一条条平行细黑线
+	# （玩家看到的"地面上横的黑线"就是它）。加 bias / normal_bias 把自阴影推离表面。
+	sun.shadow_bias = 0.12
+	sun.shadow_normal_bias = 2.8
+	sun.shadow_blur = 2.4
+	# 软阴影：light_angular_distance>0 才会真正开 PCF/PCSS 软边，shadow_opacity 也才生效，
+	# 否则地面上的细长硬边黑线（雪地上一道道黑杠）压不下去
+	sun.light_angular_distance = 1.35
 
 
 	moon = DirectionalLight3D.new()
@@ -1424,27 +1468,32 @@ func _road_mat(kind: String) -> Material:
 	var sm := ShaderMaterial.new()
 	sm.shader = road_shader
 	sm.set_shader_parameter("road_tex", arr)
+	var bb: float = 0.66
 	if kind == "dirt":
 		sm.set_shader_parameter("base_idx", 2)
 		sm.set_shader_parameter("tile_m", 4.2)
 		sm.set_shader_parameter("line_amt", 0.0)
 		sm.set_shader_parameter("tint_amt", 0.3)
 		sm.set_shader_parameter("rough", 0.98)
-		sm.set_shader_parameter("bright", 0.60)
+		bb = 0.62
 	elif kind == "walk":
 		sm.set_shader_parameter("base_idx", 1)
 		sm.set_shader_parameter("tile_m", 2.7)
 		sm.set_shader_parameter("line_amt", 0.0)
 		sm.set_shader_parameter("tint_amt", 0.3)
 		sm.set_shader_parameter("rough", 0.94)
-		sm.set_shader_parameter("bright", 0.30)
+		# 原来 0.30：远看细路面直接读成一条黑线，抬到 0.55
+		bb = 0.55
 	else:
 		sm.set_shader_parameter("base_idx", 0)
 		sm.set_shader_parameter("tile_m", 8.5)
 		sm.set_shader_parameter("line_amt", 1.0)
 		sm.set_shader_parameter("tint_amt", 0.32)
 		sm.set_shader_parameter("rough", 0.9)
-		sm.set_shader_parameter("bright", 0.36)
+		bb = 0.55
+	sm.set_shader_parameter("bright", bb)
+	sm.set_shader_parameter("snow", 0.0)
+	sm.set_meta("bright_base", bb)
 	_road_mats[kind] = sm
 	return sm
 
@@ -1538,11 +1587,16 @@ func _mat_ground_surface(base: Color, zone := 0.42, wetness := 0.0, blend_seed :
 	var m := ShaderMaterial.new()
 	m.shader = load("res://shaders/ground_terrain.gdshader")
 	m.set_shader_parameter("dirt_tex", arr)
-	m.set_shader_parameter("tint", Color(1, 1, 1))
 	m.set_shader_parameter("zone", clampf(zone, 0.0, 1.0))
 	m.set_shader_parameter("wetness", clampf(wetness, 0.0, 1.0))
 	m.set_shader_parameter("blend_noise", fmod(absf(blend_seed) * 0.0113, 1.0))
 	m.set_shader_parameter("cam_dist", cam_dist)
+	var sg: Dictionary = _season_ground()
+	m.set_shader_parameter("tint", sg["tint"])
+	m.set_shader_parameter("brightness", float(sg["bright"]))
+	m.set_shader_parameter("snow", float(sg["snow"]))
+	m.set_shader_parameter("veg", float(sg["veg"]))
+	m.set_shader_parameter("veg_col", sg["veg_col"])
 	ground_mat = m
 	return m
 
@@ -1563,10 +1617,55 @@ func _mat_landcover(zone := 0.5, wet := 0.0, tint_col := Color(1, 1, 1), bias :=
 	m.set_shader_parameter("layer_bias", bias)
 	m.set_shader_parameter("blend_noise", fmod(absf(blend_seed) * 0.0113, 1.0))
 	m.set_shader_parameter("cam_dist", cam_dist)
-	m.set_shader_parameter("brightness", 1.22)
-	m.set_shader_parameter("veg", clampf(veg_amt, 0.0, 1.0))
+	var sg2: Dictionary = _season_ground()
+	m.set_shader_parameter("brightness", 1.06)
+	m.set_shader_parameter("veg", clampf(veg_amt, 0.0, 1.0) * float(sg2["veg"]))
+	m.set_shader_parameter("snow", float(sg2["snow"]) * 0.9)
+	m.set_meta("season_base", [clampf(veg_amt, 0.0, 1.0), float(sg2["snow"])])
 	_land_mats.append(m)
 	return m
+
+func _apply_season() -> void :
+	var sg: Dictionary = _season_ground()
+	if ground_mat is ShaderMaterial:
+		var gm: ShaderMaterial = ground_mat
+		gm.set_shader_parameter("tint", sg["tint"])
+		gm.set_shader_parameter("brightness", float(sg["bright"]))
+		gm.set_shader_parameter("snow", float(sg["snow"]))
+		gm.set_shader_parameter("veg", float(sg["veg"]))
+		gm.set_shader_parameter("veg_col", sg["veg_col"])
+	for lm in _land_mats:
+		if lm is ShaderMaterial:
+			var lms: ShaderMaterial = lm
+			lms.set_shader_parameter("snow", float(sg["snow"]) * 0.9)
+			var base: Array = lms.get_meta("season_base", [])
+			if base.size() >= 1:
+				lms.set_shader_parameter("veg", float(base[0]) * float(sg["veg"]))
+	for fam in _bld_pools:
+		for bm in _bld_pools[fam]:
+			if bm is ShaderMaterial:
+				var bs: ShaderMaterial = bm
+				bs.set_shader_parameter("snowcap", float(sg["cap"]))
+				bs.set_shader_parameter("bright", float(sg["bld_bright"]))
+	# 路面也吃季节：冬天雪盖在柏油上（不然白地面的城市里全是黑路，远景就是"黑线"）
+	var sn: float = float(sg["snow"])
+	for rk in _road_mats.keys():
+		var rm: ShaderMaterial = _road_mats[rk]
+		if not (rm is ShaderMaterial):
+			continue
+		var rb2: float = float(rm.get_meta("bright_base", 0.55))
+		rm.set_shader_parameter("snow", clampf(sn * (0.92 if str(rk) == "asphalt" else 0.72), 0.0, 0.96))
+		rm.set_shader_parameter("bright", rb2 * (1.0 + 0.22 * sn))
+	if _water_mat is ShaderMaterial:
+		var wm2: ShaderMaterial = _water_mat
+		var sn2: float = float(sg["snow"])
+		wm2.set_shader_parameter("deep_col", Color(0.05, 0.075, 0.09).lerp(Color(0.72, 0.76, 0.82), sn2 * 0.85))
+		wm2.set_shader_parameter("shallow_col", Color(0.10, 0.15, 0.17).lerp(Color(0.80, 0.84, 0.88), sn2 * 0.85))
+		wm2.set_shader_parameter("ripple_strength", 0.17 * (1.0 - 0.75 * sn2))
+	if is_instance_valid(sky_mat):
+		var f: float = _daylight_factor()
+		sky_mat.sky_top_color = NIGHT_SKY_TOP.lerp(DAY_SKY_TOP, f)
+		sky_mat.sky_horizon_color = NIGHT_SKY_HOR.lerp(DAY_SKY_HOR, f)
 
 func _mat_ruin(c: Color) -> StandardMaterial3D:
 	var key := "ruin" + c.to_html()
@@ -2040,6 +2139,15 @@ func _flat_polygon_st(st: SurfaceTool, pts: Array, y: float, col: Color) -> void
 func _water_polygon(pts: Array, col: Color, parent: Node3D) -> void :
 	if pts.size() < 3:
 		return
+	var warea := 0.0
+	for k2 in pts.size():
+		var a2: Vector2 = pts[k2]
+		var b2: Vector2 = pts[(k2 + 1) % pts.size()]
+		warea += a2.x * b2.y - b2.x * a2.y
+	warea = absf(warea) * 0.5
+	# 小于 260 平米的水面（水洼/喷泉/退化条）不画，否则冬天就是满地黑片
+	if warea < 260.0:
+		return
 	var idx := Geometry2D.triangulate_polygon(PackedVector2Array(pts))
 	if idx.size() < 3:
 		return
@@ -2074,6 +2182,47 @@ func _polygon_area_sign(pts: Array) -> float:
 		s += a.x * b.y - b.x * a.y
 	return s
 
+
+func _rd_pt_seg(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab: Vector2 = b - a
+	var l2: float = ab.length_squared()
+	if l2 < 0.0001:
+		return p.distance_to(a)
+	var t: float = clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
+
+# 楼脚有没有压到路面：采样路段的端点/中点是否落在楼里，或楼心离路中线过近
+func _poly_on_road(poly: Array, cx: float, cz: float, grid: Dictionary, cell_sz: float) -> bool:
+	var wp: Array = []
+	var bbmin := Vector2(1e9, 1e9)
+	var bbmax := Vector2(-1e9, -1e9)
+	var cen := Vector2.ZERO
+	for p in poly:
+		var w: Vector2 = Vector2(float(p.x) + cx, float(p.y) + cz)
+		wp.append(w)
+		bbmin = Vector2(minf(bbmin.x, w.x), minf(bbmin.y, w.y))
+		bbmax = Vector2(maxf(bbmax.x, w.x), maxf(bbmax.y, w.y))
+		cen += w
+	cen /= maxf(1.0, float(wp.size()))
+	var c0 := Vector2i(int(floor(bbmin.x / cell_sz)), int(floor(bbmin.y / cell_sz)))
+	var c1 := Vector2i(int(floor(bbmax.x / cell_sz)), int(floor(bbmax.y / cell_sz)))
+	if (c1.x - c0.x) * (c1.y - c0.y) > 400:
+		return false
+	for gy in range(c0.y, c1.y + 1):
+		for gx in range(c0.x, c1.x + 1):
+			var key := Vector2i(gx, gy)
+			if not grid.has(key):
+				continue
+			for seg in grid[key]:
+				var a: Vector2 = seg[0]
+				var b: Vector2 = seg[1]
+				var hw: float = float(seg[2])
+				if _rd_pt_seg(cen, a, b) < hw * 0.50:
+					return true
+				for vp in wp:
+					if _rd_pt_seg(vp, a, b) < hw * 0.72:
+						return true
+	return false
 
 func _clean_polygon(pts: Array) -> Array:
 	var uniq: Array = []
@@ -2434,15 +2583,18 @@ func _ribbon_xf(a2: Vector2, b2: Vector2, width: float, y: float, extra: float =
 	return Transform3D(basis, Vector3((a2.x + b2.x) * 0.5, yy, (a2.y + b2.y) * 0.5))
 
 
-func _mm_xf(parent: Node3D, nm: String, xfs: Array, cols: Array, y_off: float = 0.0) -> void :
+func _mm_xf(parent: Node3D, nm: String, xfs: Array, cols: Array, y_off: float = 0.0, mat_override: Material = null) -> void :
 	if xfs.is_empty():
 		return
 	var bm := BoxMesh.new()
 	bm.size = Vector3(1, 1, 1)
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.albedo_color = Color(1, 1, 1)
-	m.roughness = 0.95
+	var m: Material = mat_override
+	if m == null:
+		var sm2 := StandardMaterial3D.new()
+		sm2.vertex_color_use_as_albedo = true
+		sm2.albedo_color = Color(1, 1, 1)
+		sm2.roughness = 0.95
+		m = sm2
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -2534,10 +2686,98 @@ func _st_box(st: SurfaceTool, c: Vector3, s: Vector3, col: Color) -> void :
 	_st_tri(st, c0, c2, c3, Vector3(0, 0, -1), col)
 
 
+func _strip_thin_quads(mi: MeshInstance3D) -> int:
+	# 门窗/道具层里偶尔会生成"极细极长"的退化三角面，冬天在雪地上就是一道道黑杠，
+	# 这里按"最长边 > 5m 且长宽比 > 7"把它们剔掉（正常门窗最长的边也就 3 米左右）
+	if mi == null or mi.mesh == null or not (mi.mesh is ArrayMesh):
+		return 0
+	var am := mi.mesh as ArrayMesh
+	if am.get_surface_count() != 1:
+		return 0
+	var arr: Array = am.surface_get_arrays(0)
+	if arr.size() < 2:
+		return 0
+	var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var ixr: Variant = arr[Mesh.ARRAY_INDEX]
+	if ixr == null:
+		return 0
+	var ix: PackedInt32Array = ixr as PackedInt32Array
+	var keep: Array = []
+	var drop := 0
+	for t in range(ix.size() / 3):
+		var a: Vector3 = vs[ix[t * 3]]
+		var b: Vector3 = vs[ix[t * 3 + 1]]
+		var c: Vector3 = vs[ix[t * 3 + 2]]
+		var e0: float = a.distance_to(b)
+		var e1: float = b.distance_to(c)
+		var e2: float = c.distance_to(a)
+		var lmax: float = maxf(maxf(e0, e1), e2)
+		var h2: Vector2 = Vector2(a.x - c.x, a.z - c.z)
+		var ar: float = absf((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)) * 0.5
+		if lmax > 5.0 and ar > 0.0 and ar < lmax * lmax * 0.045 and (lmax / maxf(0.01, ar / maxf(lmax, 0.01))) > 4.0:
+			drop += 1
+			continue
+		keep.append(ix[t * 3])
+		keep.append(ix[t * 3 + 1])
+		keep.append(ix[t * 3 + 2])
+	if drop <= 0:
+		return 0
+	var na: Array = arr.duplicate(true)
+	na[Mesh.ARRAY_INDEX] = PackedInt32Array(keep)
+	var nm := ArrayMesh.new()
+	nm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, na)
+	mi.mesh = nm
+	return drop
+
+
+func _strip_long_thin(mi: MeshInstance3D, min_len: float, ratio: float) -> int:
+	# 兜底清理：楼体网格里"又长又薄"的三角面（法线朝下就会渲染成贴在雪地上的黑杠）
+	if mi == null or mi.mesh == null or not (mi.mesh is ArrayMesh):
+		return 0
+	var am := mi.mesh as ArrayMesh
+	if am.get_surface_count() != 1:
+		return 0
+	var arr: Array = am.surface_get_arrays(0)
+	if arr.size() < 2:
+		return 0
+	var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var ixr: Variant = arr[Mesh.ARRAY_INDEX]
+	if ixr == null:
+		return 0
+	var ix: PackedInt32Array = ixr as PackedInt32Array
+	var keep: Array = []
+	var drop := 0
+	for t in range(ix.size() / 3):
+		var a: Vector3 = vs[ix[t * 3]]
+		var b: Vector3 = vs[ix[t * 3 + 1]]
+		var c: Vector3 = vs[ix[t * 3 + 2]]
+		var lmax: float = maxf(maxf(a.distance_to(b), b.distance_to(c)), c.distance_to(a))
+		var ar: float = (b - a).cross(c - a).length() * 0.5
+		if lmax > min_len and ar < lmax * lmax * ratio:
+			drop += 1
+			continue
+		keep.append(ix[t * 3])
+		keep.append(ix[t * 3 + 1])
+		keep.append(ix[t * 3 + 2])
+	if drop <= 0:
+		return 0
+	var na: Array = arr.duplicate(true)
+	na[Mesh.ARRAY_INDEX] = PackedInt32Array(keep)
+	var nm := ArrayMesh.new()
+	nm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, na)
+	mi.mesh = nm
+	return drop
+
+
 func _extrude_building(poly: Array, height: float, wall_col: Color, roof_col: Color, detail_col: Color, parent: Node3D, seedv: int, kind: String = "") -> Node3D:
 	if OS.has_environment("DBGROOF"):
 		roof_col = Color(1.0, 0.08, 0.08)
 		detail_col = Color(0.0, 1.0, 0.2)
+	elif SNOW_LOOK:
+		# 冬季航拍：屋顶积雪提亮、墙体压灰，整体接近《无感染区》的灰白城市
+		roof_col = roof_col.lerp(Color(0.89, 0.90, 0.92), 0.72)
+		wall_col = wall_col.lerp(Color(0.70, 0.72, 0.75), 0.45)
+		detail_col = detail_col.lerp(Color(0.76, 0.78, 0.80), 0.42)
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var stw := SurfaceTool.new()
@@ -2682,6 +2922,12 @@ func _extrude_building(poly: Array, height: float, wall_col: Color, roof_col: Co
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = _bld_mat_variant(seedv + height * 7.0, kind)
+	# 楼体不再投太阳硬阴影（原来斜射时会在雪地上拉出一条条细长黑杠），
+	# 接地感交给贴地接触阴影（ContactAO）来兜，航拍反而更像《无感染区》
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var main_thin := _strip_long_thin(mi, 7.0, 0.045)
+	if main_thin > 0:
+		_main_thin_drop += main_thin
 	parent.add_child(mi)
 	if wq > 0:
 		stw.index()
@@ -2700,6 +2946,9 @@ func _extrude_building(poly: Array, height: float, wall_col: Color, roof_col: Co
 		else:
 			wmi.material_override = _bld_win_mat()
 		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var thin_drop := _strip_thin_quads(wmi)
+		if thin_drop > 0:
+			_win_thin_drop += thin_drop
 		mi.add_child(wmi)
 	return mi
 
@@ -2759,7 +3008,7 @@ func _add_windows(st: SurfaceTool, poly: Array, height: float, kind: String, lrn
 			while t < elen - MARGIN:
 				var base2: Vector2 = p1 + outv * 0.0 + (p2 - p1).normalized() * t
 				var center: Vector3 = Vector3(base2.x, y, base2.y) + n3 * 0.03
-				var lit: bool = lrng.randf() < 0.03
+				var lit: bool = lrng.randf() < 0.012
 				var glass: Color
 				var ww: float = 0.7 if is_wh else WIN_W
 				var wh: float = 0.62 if is_wh else WIN_H
@@ -3047,6 +3296,8 @@ func _scatter_ground_props(parent: Node3D, seedv := 20261119) -> void :
 	prop_root = Node3D.new()
 	prop_root.name = "GroundProps"
 	parent.add_child(prop_root)
+	if OS.has_environment("NOPROPS"):
+		return
 	var prng := RandomNumberGenerator.new()
 	prng.seed = seedv
 	var placed: Array = []
@@ -3405,6 +3656,7 @@ func _dbg_tree(n: Node, depth: int) -> void :
 
 func _gen_city_osm(json_path: String) -> void :
 	_lan_bld_idx.clear()
+	_lan_stock_last.clear()
 	_show_loading("正在生成真实地图，请稍候 …")
 	await get_tree().process_frame
 	if not FileAccess.file_exists(json_path):
@@ -3531,6 +3783,7 @@ func _gen_city_osm(json_path: String) -> void :
 	_ground_node = ground
 	var map_root := Node3D.new()
 	world_root.add_child(map_root)
+	city_root = map_root
 
 	var ROAD_RANGE: float = max(320.0, map_size_m * 0.66)
 	var walk_xf: Array = []
@@ -3555,15 +3808,15 @@ func _gen_city_osm(json_path: String) -> void :
 		if hw == "service":
 			continue
 		var road_kind: String = "walk" if hw == "pedestrian" else "asphalt"
-		var road_col: Color = Color(0.275, 0.278, 0.272)
+		var road_col: Color = Color(0.40, 0.41, 0.42)
 		if OS.has_environment("MAGENTA"):
 			road_col = Color(1, 0, 1)
 		if hw in ["motorway", "trunk", "motorway_link", "trunk_link"]:
-			road_col = Color(0.3, 0.283, 0.252)
+			road_col = Color(0.42, 0.405, 0.39)
 		elif hw in ["primary", "secondary", "primary_link", "secondary_link"]:
-			road_col = Color(0.288, 0.29, 0.283)
+			road_col = Color(0.44, 0.45, 0.452)
 		elif hw in ["footway", "path", "steps", "pedestrian", "cycleway", "track"]:
-			road_col = Color(0.36, 0.345, 0.305)
+			road_col = Color(0.50, 0.49, 0.465)
 		# 整条 way 收成折线，后面按折线生成连续路面（逐段平行四边形会在转弯外侧裂出楔形缺口）
 		var run: PackedVector2Array = PackedVector2Array()
 		for pi in rpts.size():
@@ -3588,6 +3841,24 @@ func _gen_city_osm(json_path: String) -> void :
 			hw0 = maxf(1.9, float(rp0[1]) * 0.5 + 0.7)
 		for i0 in range(rpts0.size() - 1):
 			road_nav_segs.append([rpts0[i0], rpts0[i0 + 1], hw0])
+	# 道路占位网格：后面每栋楼都要查一遍，压到路面上的直接不生成
+	var road_block: Dictionary = {}
+	var rb_cell := 26.0
+	for rpB in road_polys:
+		var ptsB: PackedVector2Array = rpB[0]
+		var hwB: float = maxf(2.4, float(rpB[1]) * 0.5 + 0.9)
+		if str(rpB[3]) == "walk":
+			hwB = maxf(1.9, float(rpB[1]) * 0.5 + 0.7)
+		for iB in range(ptsB.size() - 1):
+			var aB: Vector2 = ptsB[iB]
+			var bB: Vector2 = ptsB[iB + 1]
+			var stB: int = maxi(1, int(aB.distance_to(bB) / (rb_cell * 0.7)))
+			for sb in range(stB + 1):
+				var pb2: Vector2 = aB.lerp(bB, float(sb) / float(stB))
+				var kb := Vector2i(int(floor(pb2.x / rb_cell)), int(floor(pb2.y / rb_cell)))
+				if not road_block.has(kb):
+					road_block[kb] = []
+				(road_block[kb] as Array).append([aB, bB, hwB])
 	if not OS.has_environment("SKIPROAD"):
 		var wy: float = 50.0 if OS.has_environment("ROADFLY") else (6.0 if OS.has_environment("ROADHI") else 0.0)
 		var wth: float = 0.05 if (OS.has_environment("ROADFLY") or OS.has_environment("ROADHI")) else 0.10
@@ -3642,8 +3913,8 @@ func _gen_city_osm(json_path: String) -> void :
 
 		if str(ltags.get("railway", "")) == "rail" and lpts.size() >= 2:
 			for li in range(lpts.size() - 1):
-				rail_xf.append(_ribbon_xf(lpts[li], lpts[li + 1], 5.2, 0.052))
-				rail_col.append(Color(0.176, 0.17, 0.16))
+				rail_xf.append(_ribbon_xf(lpts[li], lpts[li + 1], 4.6, 0.052))
+				rail_col.append(Color(0.62, 0.58, 0.53))
 			continue
 		if lpts.size() < 3:
 			continue
@@ -3709,7 +3980,7 @@ func _gen_city_osm(json_path: String) -> void :
 		ground_mat.set_shader_parameter("wetness", wet_v)
 		print("GROUND zone=", zone_v, " wet=", wet_v, " green=", g_frac, " ind=", i_frac)
 	if not OS.has_environment("SKIPRAIL"):
-		_mm_xf(map_root, "Railway", rail_xf, rail_col)
+		_mm_xf(map_root, "Railway", rail_xf, rail_col, 0.0, _road_mat("dirt"))
 
 	_set_load_progress(0.45, "生成道路")
 	var river_st := SurfaceTool.new()
@@ -3906,6 +4177,11 @@ func _gen_city_osm(json_path: String) -> void :
 			map_root.remove_child(node)
 			node.queue_free()
 			continue
+		# 压在马路上 / 骑到路口中间的楼不再生成（以前 OSM 补洞和程序化补的楼会盖住街道）
+		if not road_block.is_empty() and _poly_on_road(clean_poly, float(rb["x"]), float(rb["z"]), road_block, rb_cell):
+			map_root.remove_child(node)
+			node.queue_free()
+			continue
 		_extrude_building(clean_poly, hh, wall_col, roof_col, detail_col, node, seedv, str(rb["kind"]))
 		var rad := 0.5
 		var fx2 := 0.0
@@ -3949,7 +4225,8 @@ func _gen_city_osm(json_path: String) -> void :
 	await get_tree().process_frame
 	_set_load_progress(0.92, "种植草木")
 	await get_tree().process_frame
-	await _scatter_veg_osm(map_root, road_segs)
+	if not OS.has_environment("NOVEG"):
+		await _scatter_veg_osm(map_root, road_segs)
 	if OS.has_environment("DBGOSM"):
 		_dbg_tree(map_root, 0)
 		var rr := map_root.get_node_or_null("Roads")
@@ -3983,15 +4260,380 @@ func _gen_city_osm(json_path: String) -> void :
 	await _scatter_ground_props(map_root)
 	nav_dirty = true
 	_build_contact_ao(map_root)
+	# 清理贴地"细长薄片"：这类退化三角面冬天在雪地上读成一条条黑线
+	if not OS.has_environment("NOSLIVER"):
+		var slv_n := 0
+		var slv_m := 0
+		for gch in city_root.find_children("*", "MeshInstance3D", true, false):
+			var gmi := gch as MeshInstance3D
+			if gmi == null or gmi.mesh == null:
+				continue
+			if not (gmi.mesh is ArrayMesh):
+				continue
+			var gam := gmi.mesh as ArrayMesh
+			if gam.get_surface_count() != 1:
+				continue
+			var ga: Array = gam.surface_get_arrays(0)
+			if ga.size() < 2:
+				continue
+			var gv: PackedVector3Array = ga[Mesh.ARRAY_VERTEX]
+			var gir: Variant = ga[Mesh.ARRAY_INDEX]
+			if gir == null:
+				continue
+			var gidx: PackedInt32Array = gir as PackedInt32Array
+			var keep: Array = []
+			var dropped := 0
+			for t in range(gidx.size() / 3):
+				var a3: Vector3 = gv[gidx[t * 3]]
+				var b3: Vector3 = gv[gidx[t * 3 + 1]]
+				var c3: Vector3 = gv[gidx[t * 3 + 2]]
+				var thin := false
+				if absf(a3.y) < 0.5 and absf(b3.y) < 0.5 and absf(c3.y) < 0.5:
+					var sp3: float = maxf(maxf(Vector2(a3.x - b3.x, a3.z - b3.z).length(), Vector2(b3.x - c3.x, b3.z - c3.z).length()), Vector2(c3.x - a3.x, c3.z - a3.z).length())
+					if sp3 > 5.0:
+						var ar3: float = absf((b3.x - a3.x) * (c3.z - a3.z) - (b3.z - a3.z) * (c3.x - a3.x)) * 0.5
+						if ar3 > 4.0 and ar3 < sp3 * sp3 * 0.10:
+							thin = true
+				if thin:
+					dropped += 1
+				else:
+					keep.append(gidx[t * 3])
+					keep.append(gidx[t * 3 + 1])
+					keep.append(gidx[t * 3 + 2])
+			if dropped > 0:
+				var na: Array = ga.duplicate(true)
+				na[Mesh.ARRAY_INDEX] = PackedInt32Array(keep)
+				var nm := ArrayMesh.new()
+				nm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, na)
+				gmi.mesh = nm
+				slv_n += dropped
+				slv_m += 1
+		print("SLIVER dropped=", slv_n, " meshes=", slv_m)
+	print("WINSLIVER dropped=", _win_thin_drop)
+	print("MAINSLIVER dropped=", _main_thin_drop)
+	# 生成完立刻把季节参数灌进地面/建筑/路面材质：否则开局（冬天）路面/铁路还是雪前那条黑带
+	season = _season_of_day(day)
+	_apply_season()
+	# ——排查用：逐层隐藏，定位"地面上的黑线"到底属于哪一层几何（正式包不受影响）——
+	if OS.has_environment("HIDEROADS"):
+		var hr_n := 0
+		for rn2 in map_root.find_children("Road*", "Node3D", true, false):
+			rn2.visible = false
+			hr_n += 1
+		for rn3 in map_root.find_children("Plaza*", "Node3D", true, false):
+			rn3.visible = false
+			hr_n += 1
+		for rn4 in map_root.find_children("RoadsA", "Node3D", true, false):
+			rn4.visible = false
+			hr_n += 1
+		print("HIDEROADS n=", hr_n)
+		for rn5 in map_root.get_children():
+			print("MAPCHILD ", rn5.name, " ", rn5.get_class(), " kids=", rn5.get_child_count())
+	if OS.has_environment("HIDEBLD"):
+		for hb2 in buildings:
+			var hn2: Variant = hb2.get("node", null)
+			if hn2 != null and is_instance_valid(hn2):
+				(hn2 as Node3D).visible = false
+	if OS.has_environment("HIDELAND"):
+		for hl in map_root.get_children():
+			if str(hl.name) == "Landcover" or str(hl.name) == "Grassland":
+				hl.visible = false
+	if OS.has_environment("FINDTHIN"):
+		var fn := 0
+		for ft in map_root.find_children("*", "MeshInstance3D", true, false):
+			var fmi := ft as MeshInstance3D
+			if fmi.mesh == null:
+				continue
+			var abf: AABB = fmi.global_transform * fmi.mesh.get_aabb()
+			if abf.size.y < 0.6 and maxf(abf.size.x, abf.size.z) > 2.5:
+				var pnm := "@"
+				if fmi.get_parent() != null:
+					pnm = str(fmi.get_parent().name)
+					if fmi.get_parent().get_parent() != null:
+						pnm = str(fmi.get_parent().get_parent().name) + "/" + pnm
+				var cc2 := Color(1, 1, 1)
+				if fmi.material_override is StandardMaterial3D:
+					cc2 = (fmi.material_override as StandardMaterial3D).albedo_color
+				print("THIN ", pnm, " name=", fmi.name, " size=", abf.size, " y=", abf.position.y, " col=", cc2, " aabb=", abf)
+				fn += 1
+				if fn > 40:
+					break
+		print("THIN total_shown=", fn)
+	if OS.has_environment("SCANBAR"):
+		var shown := 0
+		for b3 in buildings:
+			var nd3: Node = b3.get("node")
+			if nd3 == null or not is_instance_valid(nd3):
+				continue
+			for ch3 in nd3.get_children():
+				var mi3 := ch3 as MeshInstance3D
+				if mi3 == null or mi3.mesh == null:
+					continue
+				var arr3: Array = (mi3.mesh as ArrayMesh).surface_get_arrays(0)
+				var vs3: PackedVector3Array = arr3[Mesh.ARRAY_VERTEX]
+				var ix3: PackedInt32Array = arr3[Mesh.ARRAY_INDEX]
+				var gt3: Transform3D = mi3.global_transform
+				var nt3: int = ix3.size() / 3
+				for t3 in nt3:
+					var w0: Vector3 = gt3 * vs3[ix3[t3 * 3]]
+					var w1: Vector3 = gt3 * vs3[ix3[t3 * 3 + 1]]
+					var w2: Vector3 = gt3 * vs3[ix3[t3 * 3 + 2]]
+					if w0.y > 0.5 or w1.y > 0.5 or w2.y > 0.5:
+						continue
+					var sp3: float = maxf(maxf(w0.distance_to(w1), w1.distance_to(w2)), w2.distance_to(w0))
+					if sp3 < 8.0:
+						continue
+					print("SCANBAR mesh=", mi3.name, " sp=%.1f" % sp3, " v0=", w0, " v1=", w1, " v2=", w2)
+					shown += 1
+					if shown >= 12:
+						break
+				if shown >= 12:
+					break
+			if shown >= 12:
+				break
+		print("SCANBAR shown=", shown)
+	if OS.has_environment("HIDEWIN"):
+		var hw2 := 0
+		for chw in city_root.find_children("Win*", "MeshInstance3D", true, false):
+			(chw as MeshInstance3D).visible = false
+			hw2 += 1
+		print("HIDEWIN n=", hw2)
+	if OS.has_environment("HIDEFLAT"):
+		var hidn := 0
+		for ch2 in world_root.find_children("*", "MeshInstance3D", true, false):
+			var mi2 := ch2 as MeshInstance3D
+			if mi2 == null or mi2.mesh == null:
+				continue
+			var ab2: AABB = mi2.global_transform * mi2.mesh.get_aabb()
+			if ab2.size.y < 0.05 and ab2.size.x > 3.0 and ab2.size.z > 3.0:
+				mi2.visible = false
+				hidn += 1
+				if hidn <= 8:
+					print("FLAT ", mi2.get_parent().name, "/", mi2.name, " aabb=", ab2)
+		print("FLAT hid=", hidn)
+	if OS.has_environment("SOLO") and str(OS.get_environment("SOLO")) == "multi":
+		for d0 in map_root.find_children("*", "MeshInstance3D", true, false):
+			var dmi0 := d0 as MeshInstance3D
+			if dmi0 != null:
+				dmi0.visible = false
+		var mlist: Array = []
+		for d1 in map_root.find_children("*", "MultiMeshInstance3D", true, false):
+			var dmm1 := d1 as MultiMeshInstance3D
+			if dmm1 != null and dmm1.multimesh != null:
+				mlist.append("%s n=%d aabb=%s" % [dmm1.name, dmm1.multimesh.instance_count, str(dmm1.multimesh.mesh.get_aabb().size)])
+		print("MMONLY ", mlist)
+	if OS.has_environment("SOLO"):
+		var want: String = str(OS.get_environment("SOLO"))
+		var sc_n := 0
+		for so in map_root.get_children():
+			var cls := "other"
+			if so is MeshInstance3D:
+				cls = "mesh"
+			elif so is MultiMeshInstance3D:
+				cls = "mm"
+			elif so is Node3D:
+				cls = "node3d"
+			so.visible = cls == want
+			if so.visible:
+				sc_n += 1
+		print("SOLO want=", want, " visible=", sc_n)
+	if OS.has_environment("HIDEMAP"):
+		for hc in map_root.get_children():
+			hc.visible = false
+		print("HIDEMAP children=", map_root.get_child_count())
+	if OS.has_environment("HIDEGROUND"):
+		if _ground_node != null and is_instance_valid(_ground_node):
+			_ground_node.visible = false
+		if land_mi != null and is_instance_valid(land_mi):
+			land_mi.visible = false
 	_set_load_progress(1.0, "地图生成完成")
 	await get_tree().process_frame
 	_hide_loading()
 	_init_sectors()
 	_init_fog()
+	if OS.has_environment("PROBE"):
+		await get_tree().process_frame
+		await get_tree().process_frame
+		_probe_px()
 	_toast("真实地图生成完成：建筑 %d 栋" % buildings.size())
 
 
+func _probe_px() -> void :
+	for grp in str(OS.get_environment("PROBE")).split(";"):
+		var parts: PackedStringArray = grp.split(",")
+		if parts.size() < 2:
+			continue
+		_probe_one(Vector2(float(parts[0]), float(parts[1])))
+
+func _ray_tri(o: Vector3, d: Vector3, a: Vector3, b: Vector3, c: Vector3) -> float:
+	var e1 := b - a
+	var e2 := c - a
+	var pv := d.cross(e2)
+	var det := e1.dot(pv)
+	if absf(det) < 0.000001:
+		return -1.0
+	var inv := 1.0 / det
+	var tv := o - a
+	var u := tv.dot(pv) * inv
+	if u < 0.0 or u > 1.0:
+		return -1.0
+	var qv := tv.cross(e1)
+	var v := d.dot(qv) * inv
+	if v < 0.0 or u + v > 1.0:
+		return -1.0
+	return e2.dot(qv) * inv
+
+func _ray_mesh_hit(px: Vector2) -> String:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return "no cam"
+	var from: Vector3 = cam.project_ray_origin(px)
+	var dir: Vector3 = cam.project_ray_normal(px).normalized()
+	var best_t := 600.0
+	var best_s := "none"
+	for ch in world_root.find_children("*", "MeshInstance3D", true, false):
+		var mi := ch as MeshInstance3D
+		if mi == null or mi.mesh == null or not mi.is_visible_in_tree():
+			continue
+		var gt: Transform3D = mi.global_transform
+		var inv: Transform3D = gt.affine_inverse()
+		var lo: Vector3 = inv * from
+		var ld: Vector3 = (inv.basis * dir).normalized()
+		if not mi.mesh.get_aabb().intersects_segment(lo, lo + ld * 600.0):
+			continue
+		if not (mi.mesh is ArrayMesh):
+			continue
+		var arr: Array = (mi.mesh as ArrayMesh).surface_get_arrays(0)
+		if arr.size() < 2:
+			continue
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var ixr: Variant = arr[Mesh.ARRAY_INDEX]
+		var ix: PackedInt32Array = PackedInt32Array()
+		if ixr != null:
+			ix = ixr as PackedInt32Array
+		var nn: int = ix.size() / 3 if ix.size() > 0 else vs.size() / 3
+		for t in nn:
+			var i0: int = ix[t * 3] if ix.size() > 0 else t * 3
+			var i1: int = ix[t * 3 + 1] if ix.size() > 0 else t * 3 + 1
+			var i2: int = ix[t * 3 + 2] if ix.size() > 0 else t * 3 + 2
+			var tt := _ray_tri(lo, ld, vs[i0], vs[i1], vs[i2])
+			if tt > 0.02 and tt < best_t:
+				best_t = tt
+				var wh: Vector3 = gt * (lo + ld * tt)
+				best_s = "%s/%s hit=(%.1f,%.1f,%.1f) tris=%d" % [mi.get_parent().name, mi.name, wh.x, wh.y, wh.z, nn]
+	return best_s
+
+func _probe_scan() -> void :
+	var img: Image = get_viewport().get_texture().get_image()
+	if img == null:
+		print("PROBESCAN no image")
+		return
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var cam := get_viewport().get_camera_3d()
+	var hits := 0
+	for y in range(int(h * 0.45), int(h * 0.90), 2):
+		var run := 0
+		for x in range(40, w - 40, 2):
+			var c: Color = img.get_pixel(x, y)
+			var dark: bool = c.get_luminance() < 0.12
+			if dark:
+				run += 1
+				continue
+			if run >= 4 and run <= 40:
+				var cx: float = float(x - run / 2)
+				var above: Color = img.get_pixel(int(cx), maxi(0, y - 7))
+				var below: Color = img.get_pixel(int(cx), mini(h - 1, y + 7))
+				if above.get_luminance() > 0.55 and below.get_luminance() > 0.55:
+					_scan_hit(cam, Vector2(cx, float(y)))
+					hits += 1
+					if hits >= 10:
+						return
+			run = 0
+
+func _scan_hit(cam: Camera3D, px: Vector2) -> void :
+	if OS.has_environment("RAYSCAN"):
+		print("RAYSCAN px=", px, " -> ", _ray_mesh_hit(px))
+		return
+	var from: Vector3 = cam.project_ray_origin(px)
+	var dir: Vector3 = cam.project_ray_normal(px)
+	if absf(dir.y) < 0.0001:
+		return
+	var t: float = (0.06 - from.y) / dir.y
+	var hit: Vector3 = from + dir * t
+	var best_d := 60.0
+	var best_info := "none"
+	if world_root != null:
+		for ch in world_root.find_children("*", "Node3D", true, false):
+			var mmi2 := ch as MultiMeshInstance3D
+			if mmi2 != null and mmi2.multimesh != null:
+				var mmc: MultiMesh = mmi2.multimesh
+				var stp: int = maxi(1, int(mmc.instance_count / 400))
+				for i2 in range(0, mmc.instance_count, stp):
+					var xf2: Transform3D = mmc.get_instance_transform(i2)
+					var sc2: Vector3 = xf2.basis.get_scale()
+					var d2: float = Vector2(xf2.origin.x - hit.x, xf2.origin.z - hit.z).length()
+					if d2 < best_d:
+						best_d = d2
+						best_info = "MM %s/%s i=%d d=%.1f scl=%.2f,%.2f" % [mmi2.get_parent().name, mmi2.name, i2, d2, sc2.x, sc2.z]
+				continue
+			var mi3 := ch as MeshInstance3D
+			if mi3 != null and mi3.mesh != null:
+				var ab3: AABB = mi3.global_transform * mi3.mesh.get_aabb()
+				if ab3.has_point(hit):
+					var cp3: Vector3 = ab3.get_center()
+					var d3: float = Vector2(cp3.x - hit.x, cp3.z - hit.z).length()
+					if d3 < best_d:
+						best_d = d3
+						best_info = "MESH %s/%s size=%s d=%.1f" % [mi3.get_parent().name, mi3.name, str(ab3.size), d3]
+	print("PROBESCAN px=", px, " hit=(%.1f,%.1f) -> %s" % [hit.x, hit.z, best_info])
+
+func _probe_one(px: Vector2) -> void :
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		print("PROBE no camera")
+		return
+	var from: Vector3 = cam.project_ray_origin(px)
+	var dir: Vector3 = cam.project_ray_normal(px)
+	if absf(dir.y) < 0.0001:
+		return
+	var t: float = (0.06 - from.y) / dir.y
+	var hit: Vector3 = from + dir * t
+	print("PROBE px=", px, " hit=", hit)
+	var best_d := 400.0
+	var best_info := ""
+	var mp: Node = world_root.get_node_or_null("CityMap") if world_root != null else null
+	for root2 in [world_root]:
+		if root2 == null:
+			continue
+		for ch in root2.find_children("*", "Node3D", true, false):
+			var n3 := ch as Node3D
+			var mmi2 := n3 as MultiMeshInstance3D
+			if mmi2 != null and mmi2.multimesh != null:
+				var mmc: MultiMesh = mmi2.multimesh
+				var cnt2: int = mmc.instance_count
+				var stp: int = maxi(1, int(cnt2 / 900))
+				for i2 in range(0, cnt2, stp):
+					var xf2: Transform3D = mmc.get_instance_transform(i2)
+					var d2: float = Vector2(xf2.origin.x - hit.x, xf2.origin.z - hit.z).length()
+					var scl2: float = xf2.basis.get_scale().x
+					if d2 < best_d:
+						best_d = d2
+						best_info = "MM %s/%s i=%d d=%.2f pos=%s scl=%.2f" % [mmi2.get_parent().name, mmi2.name, i2, d2, str(xf2.origin), scl2]
+				continue
+			var mi3 := n3 as MeshInstance3D
+			if mi3 != null and mi3.mesh != null:
+				var ab3: AABB = mi3.global_transform * mi3.mesh.get_aabb()
+				var cp3: Vector3 = ab3.get_center()
+				var d3: float = Vector2(cp3.x - hit.x, cp3.z - hit.z).length()
+				if ab3.has_point(hit) and d3 < best_d:
+					best_d = d3
+					best_info = "MESH %s/%s abbsize=%s d=%.2f" % [mi3.get_parent().name, mi3.name, str(ab3.size), d3]
+	print("PROBE NEAREST ", best_info)
+
 func _build_contact_ao(parent: Node3D) -> void :
+	if OS.has_environment("NOAO"):
+		return
 	if ao_mmi != null and is_instance_valid(ao_mmi):
 		ao_mmi.queue_free()
 		ao_mmi = null
@@ -6923,13 +7565,14 @@ func _make_scrim(top: bool) -> TextureRect:
 
 func _panel_style(alpha := 0.9) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.055, 0.062, 0.062, alpha)
-	sb.border_color = Color(0.62, 0.55, 0.36, 0.55)
+	# 《无感染区》式面板：近黑微青底 + 灰绿细边 + 小圆角
+	sb.bg_color = Color(0.045, 0.058, 0.062, alpha)
+	sb.border_color = Color(0.42, 0.60, 0.54, 0.55)
 	sb.set_border_width_all(1)
-	sb.corner_radius_top_left = 2
-	sb.corner_radius_top_right = 2
-	sb.corner_radius_bottom_left = 2
-	sb.corner_radius_bottom_right = 2
+	sb.corner_radius_top_left = 5
+	sb.corner_radius_top_right = 5
+	sb.corner_radius_bottom_left = 5
+	sb.corner_radius_bottom_right = 5
 	sb.content_margin_left = 10
 	sb.content_margin_right = 10
 	sb.content_margin_top = 8
@@ -7061,19 +7704,45 @@ func _small_btn(text: String, cb: Callable, w := 56, h := 38) -> Button:
 	b.text = text
 	b.custom_minimum_size = Vector2(w, h)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.085, 0.095, 0.095, 0.88)
-	sb.border_color = Color(0.55, 0.50, 0.34, 0.5)
+	sb.bg_color = Color(0.055, 0.072, 0.075, 0.90)
+	sb.border_color = Color(0.36, 0.58, 0.52, 0.55)
 	sb.set_border_width_all(1)
-	sb.corner_radius_top_left = 2
-	sb.corner_radius_top_right = 2
-	sb.corner_radius_bottom_left = 2
-	sb.corner_radius_bottom_right = 2
+	sb.set_corner_radius_all(7)
 	b.add_theme_stylebox_override("normal", sb)
 	var sb2: StyleBoxFlat = sb.duplicate()
-	sb2.bg_color = Color(0.22, 0.20, 0.12, 0.95)
+	sb2.bg_color = Color(0.13, 0.22, 0.20, 0.96)
+	sb2.border_color = Color(0.52, 0.78, 0.70, 0.9)
 	b.add_theme_stylebox_override("hover", sb2)
 	b.add_theme_stylebox_override("pressed", sb2)
 	b.add_theme_font_size_override("font_size", 16)
+	b.pressed.connect(cb)
+	_btn_press_fx(b)
+	return b
+
+
+func _circle_btn(text: String, cb: Callable, sz := 54, col := Color(0.40, 0.68, 0.60)) -> Button:
+	# IFZ 那排深色圆钮：近黑圆底 + 一圈冷青描边 + 亮色符号
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(sz, sz)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var mk := func(bg: Color, bc: Color, bw: int) -> StyleBoxFlat:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = bg
+		sb.border_color = bc
+		sb.set_border_width_all(bw)
+		sb.set_corner_radius_all(int(sz * 0.5))
+		sb.content_margin_left = 0
+		sb.content_margin_right = 0
+		sb.content_margin_top = 0
+		sb.content_margin_bottom = 0
+		return sb
+	b.add_theme_stylebox_override("normal", mk.call(Color(0.05, 0.07, 0.075, 0.88), Color(col.r, col.g, col.b, 0.72), 2))
+	b.add_theme_stylebox_override("hover", mk.call(Color(0.10, 0.15, 0.145, 0.92), Color(col.r, col.g, col.b, 0.95), 2))
+	b.add_theme_stylebox_override("pressed", mk.call(Color(0.16, 0.26, 0.22, 0.95), Color(col.r, col.g, col.b, 1.0), 2))
+	b.add_theme_color_override("font_color", Color(0.88, 0.96, 0.92))
+	b.add_theme_color_override("font_hover_color", Color(1, 1, 1))
+	b.add_theme_font_size_override("font_size", 20)
 	b.pressed.connect(cb)
 	_btn_press_fx(b)
 	return b
@@ -7167,6 +7836,35 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.37", "items": [
+		"联机存档和单人存档彻底分开：联机时存档只写 user://lan_save.json（客户端写 lan_save_client.json），单机存档再也不会被联机进度覆盖", 
+		"房主开房可直接读回上次联机进度：同一张地图时自动加载（日夜/资源/总部血量/建筑归属与库存都在），不用重新选总部；队友一进房就实时同步房主当前地图 + 最新进度", 
+		"队友中途退出：他的小队下线消失，建筑/哨塔/总部标识留在图上（镜子，不参战不受攻击），房主可以继续玩；房主退出会通知队友一起退出，各自保存", 
+		"联机右上角新增小字：两名玩家名字 + 实时延迟 ms，在线绿字、离线白字", 
+		"联机自动存档改为每 1 分钟一次（不分昼夜），返回菜单时也会自动保存", 
+		"修雪地上一条条黑杠：清掉门窗/道具层里的退化细长三角面，阴影改软阴影 + 加大 bias，太阳阴影只在近距离/高画质开启", 
+		"哨塔存档补上守卫人数/枪型/血量，读档后不会变成没人不开火的空塔；读档恢复季节；换地图时清联机缓存", 
+	]}
+	, {"v": "8.36", "items": [
+		"修「房子长在马路上」：生成时先把所有路面按 26 米网格记账，每栋楼检查楼心/楼角到路中线的距离，压到路面的楼直接不生成（OSM 补洞和程序化补的楼也一并过滤）", 
+		"四季系统：每 9 天换一季（冬→春→夏→秋循环）。冬天屋顶压雪、地面全白；春天雪退、草地转绿；夏天草色最深、地表发暖；秋天转黄褐、落叶色", 
+		"换季是实时的：地面颜色/雪量/植被、全场建筑屋顶的积雪盖（新加的着色器项）同时切换，顶栏时间前面会显示当前季节", 
+	]},
+	{"v": "8.35", "items": [
+		"画面整体换成《无感染区》的冬季航拍调：地面着色器新增雪盖项，整片压成灰白并保留车辙/裸土颗粒，天空、雾、环境光一起调亮调冷", 
+		"建筑配色跟着改：屋顶压成积雪灰白、墙体和细节整体去饱和，远看就是一片灰白城市里零星深色屋顶", 
+		"功能建筑（总部/厨房/仓库/研究/农场/避难所等）在屋顶盖一层半透明绿块 + 细亮边，被攻破的建筑改盖红块，俯视时和自己占的地盘一眼分清", 
+		"UI 重做：顶栏压黑加青绿细边，每种资源改成带同色边框的小方块芯片（大数字 + 小名称）；右侧新增一列圆形深色功能钮（地图/小队/设置），顶栏原来那三个方形按钮收掉", 
+		"建筑/单位头顶徽标改成近黑圆盘 + 高亮描边 + 白色符号，和《无感染区》的圆形标识一个路子；小地图改深青黑底 + 白色虚线边框，自有建筑绿块、被攻破红块", 
+		"新增职业系统：每个幸存者自带搜刮/工程/医护/战斗/炊事五种职业之一，派驻到对口的岗位效率 +35%，不对口只有基础效率", 
+		"新增需求系统：人会饿、会累。饥饿到 75 会自动去吃 1 份食物，没食物就掉效率、饿到 96 开始掉血；干活掉体力、夜里回体力，饿/累都会直接削弱劳动和战斗", 
+		"建筑面板新增「在岗 N 人 · 劳动等效 X 人」和每个人的职业/饥饿/体力，并加了「按职业补岗」按钮：优先挑职业对口的无业游民", 
+		"小队列表每人一行职业与队伍平均劳动效率；左上新增人员总览（总人数/空闲/在岗/挨饿），天亮产出按在岗劳力的实际效率结算", 
+		"武器系统重做：手枪/步枪/冲锋枪/霰弹枪/狙击枪五种，各有伤害、射速、射程、每发耗弹；小队可在小队列表按「枪」循环换装，换装要花研究点/废料/弹药", 
+		"哨塔改成必须派警卫才开火（无人值守不开枪），塔的伤害/射程跟着配的枪走，每多一名警卫伤害 +18%、射速略快；换武器按钮直接显示当前枪型", 
+		"幸存者开火改成真消耗弹药（霰弹枪一发吃 2 发），子弹打空后近距离会用枪托肉搏（伤害很低），不会站着不动", 
+		"注意：这一版换了新包名 com.deadblock.survivor，是一个全新应用，旧包 com.deadblock.lancoop 不会自动覆盖，存档和联机 IP 历史也不迁移", 
+	]},
 	{"v": "8.34", "items": [
 		"修「玩一会闪退」：建筑详情面板原来每帧都在重建 280x172 的缩略图纹理（每秒 60 张纹理创建/销毁），手机上几分钟就把显存/驱动拖崩。现在面板只在内容真的变了才刷新，缩略图按建筑缓存复用", 
 		"顶栏 / 任务栏 / 建筑面板从每帧刷新改成 5Hz，不再每帧遍历全场 3900 栋楼", 
@@ -7955,6 +8653,11 @@ func _build_menu_panels() -> void :
 		info.add_theme_font_size_override("font_size", 14)
 		info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		vb.add_child(info)
+		var prof_lbl := Label.new()
+		prof_lbl.add_theme_font_size_override("font_size", 12)
+		prof_lbl.add_theme_color_override("font_color", Color(0.62, 0.80, 0.70))
+		prof_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vb.add_child(prof_lbl)
 		var hprow := HBoxContainer.new()
 		hprow.add_theme_constant_override("separation", 4)
 		hprow.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -7971,12 +8674,15 @@ func _build_menu_panels() -> void :
 		var btn_plus := _small_btn("+", func(): _squad_add_person(idx2), 44, 40)
 		btn_plus.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		hb.add_child(btn_plus)
+		var btn_gun := _small_btn("枪", func(): _squad_cycle_weapon(idx2), 44, 40)
+		btn_gun.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		hb.add_child(btn_gun)
 		var btn_getoff := _small_btn("下车", func(): _squad_dismount(idx2), 60, 40)
 		btn_getoff.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		btn_getoff.visible = false
 		hb.add_child(btn_getoff)
 		squad_list_vbox.add_child(rb)
-		squad_rows.append({"btn": rb, "info": info, "hprow": hprow, "getoff": btn_getoff})
+		squad_rows.append({"btn": rb, "info": info, "prof": prof_lbl, "gun": btn_gun, "hprow": hprow, "getoff": btn_getoff})
 	squad_list_panel.visible = false
 
 
@@ -8675,6 +9381,9 @@ func _close_pause() -> void :
 
 func _back_to_menu() -> void :
 	_save_game()
+	if lan_role == 1 and _lan_linked():
+		net_host_exit.rpc()
+		_lan_close()
 	pause_panel.visible = false
 	settings_panel.visible = false
 	var mf := FileAccess.open("user://tomenu.flag", FileAccess.WRITE)
@@ -8988,7 +9697,15 @@ func _build_ui() -> void :
 	top.offset_right = 0
 	top.offset_top = 0
 	top.offset_bottom = 50
-	var tsb := _panel_style(0.92)
+	var tsb := _panel_style(0.94)
+	tsb.bg_color = Color(0.035, 0.046, 0.050, 0.94)
+	tsb.border_color = Color(0.32, 0.55, 0.48, 0.85)
+	tsb.border_width_bottom = 2
+	tsb.border_width_top = 0
+	tsb.border_width_left = 0
+	tsb.border_width_right = 0
+	tsb.corner_radius_top_left = 0
+	tsb.corner_radius_top_right = 0
 	tsb.content_margin_left = 14
 	tsb.content_margin_right = 14
 	tsb.content_margin_top = 4
@@ -9008,8 +9725,24 @@ func _build_ui() -> void :
 	res_box.add_theme_constant_override("separation", 10)
 	thb.add_child(res_box)
 	for ri in range(RES_KINDS.size()):
+		var chip_p := PanelContainer.new()
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color(0.08, 0.10, 0.105, 0.82)
+		csb.border_color = Color(RES_COLORS[ri].r, RES_COLORS[ri].g, RES_COLORS[ri].b, 0.55)
+		csb.set_border_width_all(1)
+		csb.corner_radius_top_left = 5
+		csb.corner_radius_top_right = 5
+		csb.corner_radius_bottom_left = 5
+		csb.corner_radius_bottom_right = 5
+		csb.content_margin_left = 6
+		csb.content_margin_right = 9
+		csb.content_margin_top = 3
+		csb.content_margin_bottom = 3
+		chip_p.add_theme_stylebox_override("panel", csb)
+		res_box.add_child(chip_p)
 		var chip := HBoxContainer.new()
-		chip.add_theme_constant_override("separation", 3)
+		chip.add_theme_constant_override("separation", 4)
+		chip_p.add_child(chip)
 		var icon := TextureRect.new()
 		icon.texture = _resource_icon_texture(RES_KINDS[ri], RES_COLORS[ri])
 		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -9018,17 +9751,17 @@ func _build_ui() -> void :
 		chip.add_child(icon)
 		top_res_icons.append(icon)
 		var nm := Label.new()
-		nm.add_theme_font_size_override("font_size", 16)
-		nm.add_theme_color_override("font_color", RES_COLORS[ri])
+		nm.add_theme_font_size_override("font_size", 12)
+		nm.add_theme_color_override("font_color", Color(RES_COLORS[ri].r * 0.8, RES_COLORS[ri].g * 0.8, RES_COLORS[ri].b * 0.8, 0.85))
 		nm.text = RES_NAMES[ri]
 		chip.add_child(nm)
 		top_res_names.append(nm)
 		var val := Label.new()
-		val.add_theme_font_size_override("font_size", 17)
+		val.add_theme_font_size_override("font_size", 19)
+		val.add_theme_color_override("font_color", Color(0.93, 0.97, 0.95))
 		val.text = "0"
 		chip.add_child(val)
 		res_value_labels.append(val)
-		res_box.add_child(chip)
 	lbl_res = Label.new()
 	lbl_res.visible = false
 	res_box.add_child(lbl_res)
@@ -9067,6 +9800,24 @@ func _build_ui() -> void :
 	var gear := _small_btn("设置", func(): _open_settings(), 46, 34)
 	btn_gear = gear
 	thb.add_child(gear)
+	# 顶栏这三个挪到右侧圆钮栏，顶栏只留资源/时间/倍速
+	sqbtn.visible = false
+	mmbtn.visible = false
+	gear.visible = false
+
+	var rail := VBoxContainer.new()
+	rail.name = "RightRail"
+	rail.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	rail.offset_left = -78
+	rail.offset_right = -16
+	rail.offset_top = -104
+	rail.offset_bottom = 104
+	rail.alignment = BoxContainer.ALIGNMENT_CENTER
+	rail.add_theme_constant_override("separation", 14)
+	root.add_child(rail)
+	rail.add_child(_circle_btn("图", func(): _toggle_minimap(), 54))
+	rail.add_child(_circle_btn("队", func(): _toggle_squad_list(), 54))
+	rail.add_child(_circle_btn("设", func(): _open_settings(), 54, Color(0.46, 0.60, 0.72)))
 
 	raid_lbl = Label.new()
 	raid_lbl.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
@@ -9099,6 +9850,17 @@ func _build_ui() -> void :
 	lbl_hp.add_theme_font_size_override("font_size", 16)
 	lbl_hp.add_theme_color_override("font_color", Color(1.0, 0.6, 0.55))
 	root.add_child(lbl_hp)
+
+	lbl_people = Label.new()
+	lbl_people.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	lbl_people.offset_left = 16
+	lbl_people.offset_top = 228
+	lbl_people.offset_right = 300
+	lbl_people.offset_bottom = 252
+	lbl_people.add_theme_font_size_override("font_size", 16)
+	lbl_people.add_theme_color_override("font_color", Color(0.68, 0.88, 0.76))
+	lbl_people.text = "人员 0 · 空闲 0"
+	root.add_child(lbl_people)
 
 	lbl_phase = Label.new()
 	lbl_phase.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
@@ -9191,11 +9953,25 @@ func _build_ui() -> void :
 	bbadge.add_child(bld_squad_badge)
 	var person_btn := _small_btn("派驻", func(): _panel_add_worker(), 64, 30)
 	bbadge.add_child(person_btn)
+	bbadge.add_child(_small_btn("按职业补岗", func(): _panel_auto_assign(), 96, 30))
 	bbadge.add_child(_small_btn("修门窗", func(): _repair_bld(), 78, 30))
 	var bspacer := Control.new()
 	bspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bspacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bbadge.add_child(bspacer)
+
+	bld_prof_lbl = Label.new()
+	bld_prof_lbl.text = "在岗：—"
+	bld_prof_lbl.add_theme_font_size_override("font_size", 14)
+	bld_prof_lbl.add_theme_color_override("font_color", Color(0.62, 0.82, 0.72))
+	bld_prof_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bv.add_child(bld_prof_lbl)
+	bld_prof_members = Label.new()
+	bld_prof_members.text = ""
+	bld_prof_members.add_theme_font_size_override("font_size", 13)
+	bld_prof_members.add_theme_color_override("font_color", Color(0.72, 0.76, 0.74))
+	bld_prof_members.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bv.add_child(bld_prof_members)
 
 
 	bld_thumb = TextureRect.new()
@@ -9864,7 +10640,7 @@ func _purge_world() -> void :
 	unit_rings.clear()
 	squads = [[], [], [], [], []]
 	squad_order = ["待命", "待命", "待命", "待命", "待命"]
-	squad_weapon = ["手枪", "手枪", "手枪", "手枪", "手枪"]
+	squad_weapon = ["pistol", "pistol", "pistol", "pistol", "pistol"]
 	sel_squad = -1
 	focus_bld = {}
 	hq_bld = {}
@@ -10152,6 +10928,7 @@ func _destroy_tower(t: Dictionary) -> void :
 	var pos: Vector3 = tn.position if is_instance_valid(tn) else Vector3.ZERO
 	var crew := int(t.get("crew", 0))
 	var wpn := int(t.get("weapon", 0))
+	var wkey0 := _tower_wkey(t)
 	var was_site := _site_of(t)
 	towers.erase(t)
 	if is_instance_valid(tn):
@@ -10166,7 +10943,7 @@ func _destroy_tower(t: Dictionary) -> void :
 	box(rn, Vector3(2.6, 0.7, 2.6), Vector3(0, 0.35, 0), Color(0.4, 0.4, 0.42), 0.2)
 	box(rn, Vector3(1.6, 0.9, 0.8), Vector3(0.5, 0.9, 0.3), Color(0.34, 0.34, 0.36), 0.3)
 	box(rn, Vector3(0.8, 0.5, 1.4), Vector3(-0.7, 0.6, -0.4), Color(0.3, 0.3, 0.32), 0.2)
-	structures.append({"node": rn, "type": "tower_ruin", "hp": 260.0, "max": 260.0, "workers": 0, "crew": crew, "weapon": wpn, "built": 1.0})
+	structures.append({"node": rn, "type": "tower_ruin", "hp": 260.0, "max": 260.0, "workers": 0, "crew": crew, "weapon": wpn, "wkey": wkey0, "built": 1.0})
 	_toast("哨塔被啃倒，%d 名守卫还在废墟里，可原地重建" % crew)
 
 
@@ -10180,6 +10957,7 @@ func _rebuild_tower() -> void :
 	var pos: Vector3 = st["node"].position
 	var crew := int(st.get("crew", 0))
 	var wpn := int(st.get("weapon", 0))
+	var wkey1 := str(st.get("wkey", ""))
 	scrap -= 30
 	wood -= 10
 	if is_instance_valid(st["node"]):
@@ -10190,6 +10968,8 @@ func _rebuild_tower() -> void :
 	var t: Dictionary = towers.back()
 	t["crew"] = crew
 	t["weapon"] = wpn
+	if wkey1 != "":
+		t["wkey"] = wkey1
 	_play_sfx(SFX_BUILD, -6.0)
 	_toast("哨塔重建中，守卫回来了")
 	_save_game()
@@ -10273,9 +11053,11 @@ func _refresh_struct_panel() -> void :
 	st_btn_rebuild.visible = false
 	st_info.text = "耐久 %d / %d" % [int(hp), int(mx)]
 	if tower:
-		var rng2 := float(t.get("range", 20.0))
-		var wname := "手枪" if int(t.get("weapon", 0)) == 0 else "步枪"
-		st_info.text += "  ·  射程 %d m  ·  %s  ·  越墙射击" % [int(rng2), wname]
+		var wk2: String = _tower_wkey(t)
+		var wd3: Dictionary = _wpn(wk2)
+		st_info.text += "  ·  %s（伤害 %d / %.2f 秒 · 射程 %d m · 每发 %d 弹药）" % [str(wd3["n"]), int(wd3["dmg"]), float(wd3["cd"]), int(wd3["rng"]), int(wd3["ammo"])]
+		if int(t.get("crew", 0)) <= 0:
+			st_info.text += "\n无人值守，不会开火 —— 先派警卫"
 	elif kind == "farm":
 		st_info.text += "  ·  日产 %d 食物" % (3 + 2 * crew)
 	elif kind == "depot":
@@ -10286,6 +11068,8 @@ func _refresh_struct_panel() -> void :
 		st_info.text += "  ·  挡路就好，别指望它挡住一辈子"
 	st_row_worker.visible = not _is_wall_like(kind)
 	st_btn_weapon.visible = tower
+	if tower:
+		st_btn_weapon.text = "换武器（%s）" % _wpn_name(_tower_wkey(t))
 	st_btn_convert.visible = not tower and (kind == "farm" or kind == "depot")
 	st_btn_convert.text = "改仓库" if kind == "farm" else "改农田"
 	st_btn_repair.visible = hp < mx
@@ -10406,21 +11190,20 @@ func _struct_weapon() -> void :
 		return
 	var t: Dictionary = focus_tower
 	if int(t["crew"]) <= 0:
-		_toast("先派人上塔，再配武器")
+		_toast("先派警卫上塔，再配武器")
 		return
-	if ammo < 6:
-		_toast("弹药不够换步枪（要 6 发）")
+	var nk: String = _next_wpn(_tower_wkey(t))
+	var wd: Dictionary = _wpn(nk)
+	if not _can_buy_wpn(nk):
+		_toast("换%s不够：要 %d 研究 / %d 废料 / %d 弹药" % [str(wd["n"]), int(wd["tech"]), int(wd["scrap"]), int(wd["ammo_cost"])])
 		return
-	t["weapon"] = 1 - int(t["weapon"])
-	if int(t["weapon"]) == 1:
-		t["range"] = 30.0
-		t["dmg"] = 8.0
-		ammo -= 6
-		_toast("换装步枪：射程 30 米，威力更高")
-	else:
-		t["range"] = 24.0
-		t["dmg"] = 5.0
-		_toast("换回手枪")
+	_pay_wpn(nk)
+	t["wkey"] = nk
+	t["weapon"] = WEAPON_ORDER.find(nk)
+	t["range"] = float(wd["rng"])
+	t["dmg"] = float(wd["dmg"])
+	_toast("哨塔换装%s：伤害 %d · 射程 %d 米 · 每发 %d 弹药" % [str(wd["n"]), int(wd["dmg"]), int(wd["rng"]), int(wd["ammo"])])
+	_play_sfx(SFX_BUILD, -8.0)
 	_refresh_struct_panel()
 	_save_game()
 
@@ -10592,6 +11375,101 @@ func _struct_convert() -> void :
 	_update_ui()
 	_save_game()
 
+# ===== 建筑占地标识（对标《无感染区》：功能建筑盖半透明绿块+细亮边，被攻破的盖红块）=====
+var bld_ovl_root: Node3D = null
+var bld_ovl_items: Dictionary = {}
+
+func _bld_ovl_mat(green: bool) -> StandardMaterial3D:
+	var key := "ovl_g" if green else "ovl_r"
+	if mat_cache.has(key):
+		return mat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.albedo_color = Color(0.30, 0.86, 0.45, 0.26) if green else Color(0.95, 0.26, 0.24, 0.30)
+	mat_cache[key] = m
+	return m
+
+func _bld_ovl_line_mat(green: bool) -> StandardMaterial3D:
+	var key := "ovl_lg" if green else "ovl_lr"
+	if mat_cache.has(key):
+		return mat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	mat_cache[key] = m
+	return m
+
+# 目标：顶部一层半透明面 + 一圈发亮的细边（俯视时像 IFZ 的绿色建筑块）
+func _bld_ovl_build(poly: Array, h: float) -> Array:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var idx: PackedInt32Array = Geometry2D.triangulate_polygon(PackedVector2Array(poly))
+	if idx.size() < 3:
+		return []
+	var yy: float = h + 0.10
+	for k in range(0, idx.size() - 2, 3):
+		for ii in [idx[k], idx[k + 1], idx[k + 2]]:
+			var p: Vector2 = poly[ii]
+			st.set_normal(Vector3(0, 1, 0))
+			st.add_vertex(Vector3(p.x, yy, p.y))
+	var cap: ArrayMesh = st.commit()
+	var lt := SurfaceTool.new()
+	lt.begin(Mesh.PRIMITIVE_LINES)
+	var n: int = poly.size()
+	for i in n:
+		var a: Vector2 = poly[i]
+		var b2: Vector2 = poly[(i + 1) % n]
+		lt.add_vertex(Vector3(a.x, yy + 0.03, a.y))
+		lt.add_vertex(Vector3(b2.x, yy + 0.03, b2.y))
+	var lines: ArrayMesh = lt.commit()
+	return [cap, lines]
+
+func _bld_ovl_tick() -> void:
+	if bld_ovl_root == null or not is_instance_valid(bld_ovl_root):
+		bld_ovl_root = Node3D.new()
+		bld_ovl_root.name = "BldOverlays"
+		world_root.add_child(bld_ovl_root)
+		bld_ovl_items.clear()
+	var seen: int = 0
+	for b in buildings:
+		var role: String = str(b.get("role", ""))
+		var breached: bool = bool(b.get("breached", false))
+		var want_red: bool = breached
+		if role == "" and not breached:
+			continue
+		seen += 1
+		if seen > 260:
+			break
+		var id: int = int(b.get("id", -1))
+		var st_state: int = 2 if breached else 1
+		var cur: Dictionary = bld_ovl_items.get(id, {})
+		if not cur.is_empty() and int(cur.get("st", 0)) == st_state and is_instance_valid(cur.get("node", null)):
+			continue
+		if not cur.is_empty() and is_instance_valid(cur.get("node", null)):
+			(cur["node"] as Node3D).queue_free()
+		var node := Node3D.new()
+		node.position = Vector3(b["pos"].x, 0, b["pos"].z)
+		bld_ovl_root.add_child(node)
+		var poly: Array = b.get("poly", [])
+		var meshes: Array = _bld_ovl_build(poly, float(b.get("h", 8.0)))
+		if meshes.size() < 2:
+			node.queue_free()
+			continue
+		var mi := MeshInstance3D.new()
+		mi.mesh = meshes[0]
+		mi.material_override = _bld_ovl_mat(not want_red)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		node.add_child(mi)
+		var li := MeshInstance3D.new()
+		li.mesh = meshes[1]
+		var lm := _bld_ovl_line_mat(not want_red)
+		li.material_override = lm
+		li.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		node.add_child(li)
+		bld_ovl_items[id] = {"node": node, "st": st_state}
+
 func _open_bld(b: Dictionary) -> void :
 	bld_ro = _lan_owned(b)
 	if not bld_ro and _lan_blocked_bld(b):
@@ -10614,6 +11492,32 @@ func _panel_add_worker() -> void :
 		return
 	if _assign_worker(focus_bld):
 		_refresh_bld_panel()
+
+func _panel_auto_assign() -> void :
+	if bld_ro:
+		_toast("对方的建筑只能查看，不能操作")
+		return
+	if focus_bld.is_empty():
+		return
+	var role: String = str(focus_bld.get("role", ""))
+	if role == "":
+		_toast("先把它改成设施，自动补岗才认职业")
+		return
+	var job: String = _post_job(role)
+	var prefer: String = str(JOB_PROF.get(job, ""))
+	var pick: Variant = null
+	for u in survivors:
+		if is_instance_valid(u) and _job_of(u) == "idle" and _prof_of(u) == prefer:
+			pick = u
+			break
+	if pick == null:
+		pick = _find_idle_person()
+	if pick == null:
+		_no_idle_toast()
+		return
+	_send_worker(focus_bld, pick, job)
+	_refresh_bld_panel(true)
+	_toast("已按职业补岗：%s → %s（效率 %d%%）" % [_prof_name(pick), str(JOB_NAMES.get(job, "工人")), int(_unit_eff(pick) * 100.0)])
 
 func _panel_remove_worker() -> void :
 	if bld_ro:
@@ -10838,6 +11742,14 @@ func _refresh_bld_panel(force := false) -> void :
 		bld_bar.value = clamp(100.0 * stock / max(1.0, sm), 0.0, 100.0)
 
 	bld_capacity.text = "%d / %d" % [int(stock), int(sm)]
+	var crew: Array = _bld_crew(focus_bld)
+	if crew.is_empty():
+		bld_prof_lbl.text = "在岗：无 · 点「派驻」派无业游民"
+		bld_prof_members.text = ""
+	else:
+		var pw: float = _bld_work_power(focus_bld)
+		bld_prof_lbl.text = "在岗 %d 人 · 劳动等效 %.1f 人（职业对口 +35%%）" % [crew.size(), pw]
+		bld_prof_members.text = _crew_need_text(crew)
 
 	for c in bld_grid.get_children():
 		c.queue_free()
@@ -11056,8 +11968,16 @@ func _update_ui() -> void :
 		_res_prev = res_values.duplicate()
 	var state := "白天" if phase == "day" else "夜晚"
 	var rem: int = int(max(0.0, phase_t))
-	lbl_clock.text = "第 %d 天 · %s · %02d:%02d" % [day, state, rem / 60, rem % 60]
+	lbl_clock.text = "%s季 · 第 %d 天 · %s · %02d:%02d" % [str(SEASON_NAMES[season]), day, state, rem / 60, rem % 60]
 	lbl_hp.text = "总部完好度 %d / %d" % [int(camp_hp), int(camp_max)]
+	if is_instance_valid(lbl_people):
+		var labor: int = survivors.size() - _count_idle()
+		var need_hi: int = 0
+		for u in survivors:
+			if is_instance_valid(u) and float(u.get_meta("hunger", 0.0)) >= 75.0:
+				need_hi += 1
+		lbl_people.text = "人员 %d · 空闲 %d · 在岗 %d · 挨饿 %d" % [survivors.size(), _count_idle(), labor, need_hi]
+		lbl_people.add_theme_color_override("font_color", Color(1.0, 0.66, 0.48) if need_hi > 0 else Color(0.68, 0.88, 0.76))
 	if is_instance_valid(lbl_sectors) and fog_known.size() > 0:
 		var seen := 0
 		for i in range(fog_known.size()):
@@ -11351,7 +12271,8 @@ func _save_game() -> void :
 			continue
 		st_list.append([str(st["type"]), st["node"].position.x, st["node"].position.z, st["node"].rotation.y])
 	for t in towers:
-		tw.append([t["node"].position.x, t["node"].position.z])
+		# 只存坐标会把"守卫人数 + 选的枪 + 血量"全丢掉，读档后塔没人直接不开火（v8.36 的坑）
+		tw.append([t["node"].position.x, t["node"].position.z, int(t.get("crew", 0)), _tower_wkey(t), float(t.get("hp", 900.0))])
 
 	var unit_list: Array = []
 	for u in survivors:
@@ -11368,6 +12289,9 @@ func _save_game() -> void :
 			u.position.z, 
 			bool(u.get_meta("inside", false)), 
 			bld_xz, 
+			str(u.get_meta("prof", "scav")),
+			float(u.get_meta("hunger", 20.0)),
+			float(u.get_meta("energy", 80.0)),
 		])
 
 	var veh_list: Array = []
@@ -11422,8 +12346,13 @@ func _save_game() -> void :
 		"towers": tw, 
 		"structures": st_list, 
 		"blds": bld_list, 
+		"ally": {"nm": lan_ally_name, "off": lan_ally_offline, "s": lan_ally_structs, "c": lan_ally_camp}, 
 		"lastplay": Time.get_unix_time_from_system(), 
 	}
+	if lan_role == 2:
+		active_save_path = "user://lan_save_client.json"
+	elif lan_role == 1:
+		active_save_path = "user://lan_save.json"
 	var f := FileAccess.open(active_save_path, FileAccess.WRITE)
 	if f == null:
 		return
@@ -11442,6 +12371,8 @@ func _load_game() -> bool:
 	if typeof(data) != TYPE_DICTIONARY:
 		return false
 	day = int(data.get("day", 1))
+	season = _season_of_day(day)
+	_apply_season()
 	map_seed = int(data.get("seed", 0))
 	map_name = str(data.get("name", "新世界"))
 	active_world_id = str(data.get("wid", ""))
@@ -11492,6 +12423,10 @@ func _load_game() -> bool:
 			var u: Node3D = _spawn_unit(upos, true)
 			var sqi: int = int(rec[0])
 			var job: String = str(rec[1])
+			if rec.size() >= 9:
+				u.set_meta("prof", str(rec[6]))
+				u.set_meta("hunger", float(rec[7]))
+				u.set_meta("energy", float(rec[8]))
 			u.set_meta("job", job)
 			u.set_meta("squad", sqi)
 			u.set_meta("home", camp_pos)
@@ -11520,6 +12455,13 @@ func _load_game() -> bool:
 		_build_tower_at(float(p[0]), float(p[1]))
 		_site_force_complete(towers.back())
 		_mark_type_icon(towers.back()["node"], "tower")
+		if p.size() >= 3:
+			var td: Dictionary = towers.back()
+			td["crew"] = int(p[2])
+			if p.size() >= 4 and str(p[3]) != "":
+				td["wkey"] = str(p[3])
+			if p.size() >= 5:
+				td["hp"] = float(p[4])
 	for st in data.get("structures", []):
 		var rotv: float = float(st[3]) if st.size() >= 4 else 0.0
 		_make_structure(str(st[0]), float(st[1]), float(st[2]), rotv)
@@ -11562,6 +12504,16 @@ func _load_game() -> bool:
 				_fog_fill_cell(gx2, gz2)
 	for b3 in buildings:
 		b3["workers"] = _count_bld_workers(b3)
+	# 队友离线状态：读档后先把"他的建筑/营地标识"补回图上（不参战，只是可见的归属标识）
+	var al2: Dictionary = data.get("ally", {})
+	if not al2.is_empty():
+		lan_ally_name = str(al2.get("nm", ""))
+		lan_ally_offline = bool(al2.get("off", false))
+		lan_ally_structs = (al2.get("s", []) as Array).duplicate(true)
+		lan_ally_camp = (al2.get("c", []) as Array).duplicate(true)
+		if lan_ally_offline and lan_ally_structs.size() + lan_ally_camp.size() > 0:
+			remote = {"n": lan_ally_name if lan_ally_name != "" else "队友营地", "c": lan_ally_camp, "u": [], "s": lan_ally_structs}
+			_lan_apply_remote()
 	_toast("读取存档：第 %d 天，营地 %d" % [day, int(camp_hp)])
 	return true
 
@@ -11596,14 +12548,14 @@ func _daylight_factor() -> float:
 func _apply_daylight() -> void :
 	var f: float = _daylight_factor()
 	var maxq: bool = quality_level >= 2
-	sun.shadow_opacity = lerp(0.42, 0.62, f) if maxq else lerp(0.34, 0.55, f)
+	sun.shadow_opacity = lerp(0.34, 0.46, f) if maxq else lerp(0.24, 0.40, f)
 	if OS.has_environment("OFFSHADOW"):
 		sun.shadow_enabled = false
 	sun.light_color = NIGHT_SUN.lerp(DAY_SUN, f)
 	sun.light_energy = lerp(0.5, 1.55, f)
 	env.ambient_light_color = NIGHT_AMB.lerp(DAY_AMB, f)
 	# 白天环境光压低：原来 1.95 把影子全糊平了，画面像灰纸片；压到 1.05 才有投影和体积
-	env.ambient_light_energy = lerp(1.25, 1.05, f)
+	env.ambient_light_energy = lerp(1.25, 1.30, f)
 	env.fog_aerial_perspective = lerp(0.25, 0.5, f)
 	env.ambient_light_sky_contribution = lerp(0.08, 0.45, f)
 	moon.light_energy = lerp(3.4, 0.0, f)
@@ -11616,7 +12568,7 @@ func _apply_daylight() -> void :
 		# 最高画质：压低环境光、抬太阳，让投影和体积感出来（原来环境光 0.95 把画面糊成灰纸片）
 		sun.light_energy = lerp(1.15, 2.05, f)
 		env.ambient_light_energy = lerp(0.88, 0.76, f)
-		sun.shadow_opacity = lerp(0.5, 0.85, f)
+		sun.shadow_opacity = lerp(0.4, 0.62, f)
 		sun.directional_shadow_max_distance = clampf(cam_dist * 2.6, 160.0, 520.0)
 	sun.shadow_enabled = ( not night_now) and shadow_ok
 	moon.shadow_enabled = night_now and shadow_ok
@@ -11638,6 +12590,9 @@ func _apply_daylight() -> void :
 	sky_mat.sky_horizon_color = NIGHT_SKY_HOR.lerp(DAY_SKY_HOR, f)
 
 	env.volumetric_fog_ambient_inject = lerp(0.28, 0.4, f)
+	if OS.has_environment("OFFSHADOW"):
+		sun.shadow_enabled = false
+		moon.shadow_enabled = false
 
 func _set_phase(p: String) -> void :
 	phase = p
@@ -11655,7 +12610,7 @@ func _set_phase(p: String) -> void :
 		env.ambient_light_energy = 0.95
 		env.ambient_light_sky_contribution = 0.75
 		moon.light_energy = 0.0
-		sun.shadow_enabled = true
+		sun.shadow_enabled = not OS.has_environment("OFFSHADOW")
 		moon.shadow_enabled = false
 		env.adjustment_brightness = 1.0
 		env.adjustment_contrast = 1.12
@@ -12699,6 +13654,7 @@ func _process(delta: float) -> void :
 		_ui_tick_t = 0.0
 		_update_ui()
 		_update_tasks()
+		_bld_ovl_tick()
 		if not focus_bld.is_empty():
 			_refresh_bld_panel()
 	if _lan_is():
@@ -12723,14 +13679,16 @@ func _process(delta: float) -> void :
 			_lan_send_snap()
 			_lan_flush_z_dmg()
 			_lan_host_flush_z_out()
-		if lan_started and phase == "day":
+		if lan_started:
+			_lan_hud_tick()
 			var now_ms: int = Time.get_ticks_msec()
 			if lan_save_ms == 0:
 				lan_save_ms = now_ms
-			elif now_ms - lan_save_ms >= 180000:
+			elif now_ms - lan_save_ms >= 60000:
+				# 联机每 1 分钟自动落一次本地存档（原来 3 分钟，崩一次丢太多）
 				lan_save_ms = now_ms
 				_save_game()
-				_toast("联机进度已自动保存")
+				_toast("联机进度已自动保存（每 1 分钟）")
 			if lan_role == 2:
 				if lan_last_snap_ms == 0:
 					lan_last_snap_ms = now_ms
@@ -12938,9 +13896,18 @@ func _towers_tick(delta: float) -> void :
 		t["cd"] -= delta
 		if t["cd"] > 0.0:
 			continue
+		# 无人值守的塔不开火（《无感染区》里塔必须派人 + 配枪）
+		var crew: int = int(t.get("crew", 0))
+		if crew <= 0:
+			continue
+		var wkey: String = _tower_wkey(t)
+		var wd: Dictionary = _wpn(wkey)
+		var need_ammo: int = int(wd["ammo"])
+		if ammo < need_ammo:
+			continue
 		var origin: Vector3 = t["node"].position + Vector3(0, t["h"], 0)
 		var best: Dictionary = {}
-		var best_d: float = t["range"]
+		var best_d: float = float(wd["rng"])
 		for z in zombies:
 			var n: Node3D = z["n"]
 			if not is_instance_valid(n):
@@ -12951,14 +13918,16 @@ func _towers_tick(delta: float) -> void :
 				best = z
 		if best.is_empty():
 			continue
-		t["cd"] = 0.45
+		# 人越多越稳、伤害越高（每多 1 名警卫 +18%），射速随之略提
+		var dmg_out: float = float(wd["dmg"]) * (1.0 + 0.18 * float(crew - 1))
+		t["cd"] = float(wd["cd"]) * (1.0 - 0.06 * float(mini(3, crew - 1)))
 		_beam(origin, best["n"].position + Vector3(0, 1.0, 0))
 		if OS.has_environment("LANZTEST"):
-			print("LANZ fire role=", lan_role, " zid=", int(best.get("zid", -1)), " d=", snappedf(best_d, 0.1))
-		_lan_z_damage(best, float(t["dmg"]))
-		ammo = max(0, ammo - 1)
+			print("LANZ fire role=", lan_role, " zid=", int(best.get("zid", -1)), " d=", snappedf(best_d, 0.1), " wpn=", wkey, " crew=", crew)
+		_lan_z_damage(best, dmg_out)
+		ammo = max(0, ammo - need_ammo)
 		_play_sfx(SFX_SHOT, -9.0)
-		_add_noise(origin, 46.0, 1.0)
+		_add_noise(origin, float(wd["rng"]) * 1.5, 1.0)
 
 func _spawn_unit(pos: Vector3, as_idle: bool = false) -> Node3D:
 	pos = _dry_pos(pos)
@@ -12986,6 +13955,12 @@ func _spawn_unit(pos: Vector3, as_idle: bool = false) -> Node3D:
 	s.set_meta("inj_mark", inj)
 	s.set_meta("uid", unit_uid_seq)
 	unit_uid_seq += 1
+	# 开局每人一个职业（按顺序轮转，保证五种都有人）
+	var pkey: String = PROF_KEYS[survivors.size() % PROF_KEYS.size()]
+	s.set_meta("prof", pkey)
+	s.set_meta("hunger", rng.randf_range(12.0, 30.0))
+	s.set_meta("energy", rng.randf_range(62.0, 92.0))
+	s.set_meta("starving", false)
 	s.set_meta("state", "idle")
 	s.set_meta("dest", pos)
 	s.set_meta("bld", {})
@@ -13222,7 +14197,7 @@ func _select_squad(i: int) -> void :
 		return
 	_select_units(squads[i].duplicate())
 	selected_squads = [i]
-	_toast("%s队 · %d 人 · %s · %s" % [SQUAD_LETTERS[i], squads[i].size(), squad_weapon[i], squad_order[i]])
+	_toast("%s队 · %d 人 · %s · %s" % [SQUAD_LETTERS[i], squads[i].size(), _wpn_name(_squad_wkey(i)), squad_order[i]])
 	_center_selection_if_needed()
 
 func _squad_enter(b: Dictionary) -> void :
@@ -13284,8 +14259,8 @@ func _squad_enter(b: Dictionary) -> void :
 	for _k in lw:
 		_lw_total += float(lw[_k])
 	var ammo_share: float = float(lw.get("ammo", 0.0)) / max(1.0, _lw_total)
-	if ammo_share >= 0.35 and squad_weapon[si] == "手枪":
-		squad_weapon[si] = "步枪"
+	if ammo_share >= 0.35 and _squad_wkey(si) == "pistol":
+		squad_weapon[si] = "rifle"
 		_toast("%s队在楼里摸到步枪，火力升级" % SQUAD_LETTERS[si])
 	b["squad_in"] = int(b.get("squad_in", 0)) + 1
 	b["workers"] = _count_bld_workers(b)
@@ -13511,6 +14486,166 @@ const JOB_NAMES := {
 	"loot": "搜刮员", 
 }
 
+# ===== 职业 / 需求系统（对标《无感染区》：人都带职业，吃、睡、干活动都有账）=====
+const PROFS := {
+	"scav": {"n": "搜刮", "c": Color(0.88, 0.74, 0.38), "d": "搜刮/搬运 +35%"},
+	"eng": {"n": "工程", "c": Color(0.52, 0.78, 0.96), "d": "仓储/研究/农活 +35%"},
+	"med": {"n": "医护", "c": Color(0.60, 0.92, 0.66), "d": "治疗 +35%"},
+	"guard": {"n": "战斗", "c": Color(0.94, 0.50, 0.42), "d": "战斗伤害 +35%"},
+	"cook": {"n": "炊事", "c": Color(0.95, 0.82, 0.52), "d": "厨房产出 +35%"},
+}
+const PROF_KEYS := ["scav", "eng", "med", "guard", "cook"]
+
+# ===== 武器系统（对标《无感染区》：枪有类型/伤害/射速/射程，打一发吃一发弹药）=====
+const WEAPONS := {
+	"pistol": {"n": "手枪", "dmg": 4.5, "cd": 0.55, "rng": 20.0, "ammo": 1, "tech": 0, "scrap": 0, "ammo_cost": 0, "d": "单发 · 省弹，谁都能用"},
+	"rifle": {"n": "步枪", "dmg": 8.5, "cd": 0.38, "rng": 30.0, "ammo": 1, "tech": 0, "scrap": 4, "ammo_cost": 6, "d": "连发 · 射程和威力都够用"},
+	"smg": {"n": "冲锋枪", "dmg": 5.5, "cd": 0.16, "rng": 18.0, "ammo": 1, "tech": 5, "scrap": 8, "ammo_cost": 10, "d": "扫射 · 近距离压尸潮最快"},
+	"shotgun": {"n": "霰弹枪", "dmg": 15.0, "cd": 0.95, "rng": 13.0, "ammo": 2, "tech": 10, "scrap": 10, "ammo_cost": 8, "d": "近距爆发 · 一发两弹药"},
+	"sniper": {"n": "狙击枪", "dmg": 27.0, "cd": 1.50, "rng": 58.0, "ammo": 1, "tech": 20, "scrap": 14, "ammo_cost": 12, "d": "远程点杀 · 专挑血厚的"},
+}
+const WEAPON_ORDER := ["pistol", "rifle", "smg", "shotgun", "sniper"]
+
+func _wpn_key(v: Variant) -> String:
+	var k: String = str(v)
+	if WEAPONS.has(k):
+		return k
+	# 兼容旧存档里的中文名
+	match k:
+		"手枪":
+			return "pistol"
+		"步枪":
+			return "rifle"
+		"冲锋枪":
+			return "smg"
+		"霰弹枪":
+			return "shotgun"
+		"狙击枪":
+			return "sniper"
+	return "pistol"
+
+func _wpn_name(v: Variant) -> String:
+	return str(WEAPONS.get(_wpn_key(v), {}).get("n", "手枪"))
+
+func _wpn(key: String) -> Dictionary:
+	return WEAPONS.get(_wpn_key(key), WEAPONS["pistol"])
+
+func _squad_wkey(si: int) -> String:
+	if si < 0 or si >= squad_weapon.size():
+		return "pistol"
+	return _wpn_key(squad_weapon[si])
+
+func _tower_wkey(t: Dictionary) -> String:
+	var k: String = str(t.get("wkey", ""))
+	if k != "":
+		return _wpn_key(k)
+	return "rifle" if int(t.get("weapon", 0)) == 1 else "pistol"
+
+func _can_buy_wpn(key: String) -> bool:
+	var wd: Dictionary = _wpn(key)
+	return tech >= float(wd["tech"]) and scrap >= int(wd["scrap"]) and ammo >= int(wd["ammo_cost"])
+
+func _pay_wpn(key: String) -> void :
+	var wd: Dictionary = _wpn(key)
+	tech -= float(wd["tech"])
+	scrap -= int(wd["scrap"])
+	ammo = max(0, ammo - int(wd["ammo_cost"]))
+
+func _next_wpn(key: String) -> String:
+	var i: int = WEAPON_ORDER.find(_wpn_key(key))
+	return WEAPON_ORDER[(i + 1) % WEAPON_ORDER.size()]
+const JOB_PROF := {
+	"loot": "scav", "depot": "eng", "research": "eng", "farm": "eng", "mechanic": "eng",
+	"medic": "med", "guard": "guard", "squad": "guard", "cook": "cook", "idle": "",
+}
+var _eat_t := 0.0
+
+func _prof_of(u: Node3D) -> String:
+	return str(u.get_meta("prof", "scav"))
+
+func _prof_name(u: Node3D) -> String:
+	return str(PROFS.get(_prof_of(u), {}).get("n", "平民"))
+
+func _job_prof_bonus(job: String, prof: String) -> float:
+	if str(JOB_PROF.get(job, "")) == prof:
+		return 1.35
+	return 1.0
+
+func _unit_eff(u: Node3D) -> float:
+	if not is_instance_valid(u):
+		return 1.0
+	var m: float = _job_prof_bonus(_job_of(u), _prof_of(u))
+	var hg: float = float(u.get_meta("hunger", 20.0))
+	var en: float = float(u.get_meta("energy", 80.0))
+	if hg >= 90.0:
+		m *= 0.55
+	elif hg >= 75.0:
+		m *= 0.78
+	if en <= 10.0:
+		m *= 0.60
+	elif en <= 30.0:
+		m *= 0.82
+	if bool(u.get_meta("injured", false)):
+		m *= 0.85
+	return m
+
+func _bld_work_power(b: Dictionary) -> float:
+	var pw := 0.0
+	for u in survivors:
+		if is_instance_valid(u) and u.get_meta("bld", {}) == b:
+			var st: String = str(u.get_meta("state", ""))
+			if st == "work" or st == "goto":
+				pw += _unit_eff(u)
+	return pw
+
+func _bld_crew(b: Dictionary) -> Array:
+	var arr: Array = []
+	for u in survivors:
+		if is_instance_valid(u) and u.get_meta("bld", {}) == b:
+			arr.append(u)
+	return arr
+
+# 饥饿/体力每帧结算：饿了自动去吃库存食物（没吃的就掉效率、最后掉血）；干活掉体力，夜里回体力
+func _needs_tick(dt: float) -> void:
+	if dt <= 0.0:
+		return
+	_eat_t = maxf(0.0, _eat_t - dt)
+	for u in survivors:
+		if not is_instance_valid(u):
+			continue
+		var hg: float = float(u.get_meta("hunger", 25.0)) + dt * 0.085
+		var en: float = float(u.get_meta("energy", 80.0))
+		var st: String = str(u.get_meta("state", "idle"))
+		var busy: bool = st == "work" or st == "goto" or st == "move" or st == "haulback" or st == "haulreturn" or st == "to_board"
+		if busy:
+			en -= dt * 0.20
+		else:
+			en += dt * (0.15 if phase == "night" else 0.07)
+		en = clampf(en, 0.0, 100.0)
+		if hg >= 75.0 and food >= 1.0:
+			food -= 1.0
+			hg = maxf(0.0, hg - 42.0)
+			if _eat_t <= 0.0:
+				_eat_t = 12.0
+				_toast("有人去食堂吃了 1 份食物")
+		if hg >= 96.0:
+			u.set_meta("hp", float(u.get_meta("hp", UNIT_HP)) - dt * 1.1)
+			if not bool(u.get_meta("starving", false)):
+				u.set_meta("starving", true)
+				_toast("有人饿坏了，赶紧补食物")
+		elif hg < 80.0:
+			u.set_meta("starving", false)
+		u.set_meta("hunger", minf(100.0, hg))
+		u.set_meta("energy", en)
+
+func _crew_need_text(crew: Array) -> String:
+	if crew.is_empty():
+		return ""
+	var parts: Array = []
+	for u in crew:
+		parts.append("%s(饥%d/力%d)" % [_prof_name(u), int(float(u.get_meta("hunger", 0.0))), int(float(u.get_meta("energy", 0.0)))])
+	return " · ".join(parts)
+
 
 func _post_job(kind: String) -> String:
 	match kind:
@@ -13655,6 +14790,12 @@ func _assign_worker(b: Dictionary) -> bool:
 		return false
 	var job: String = _post_job(role) if role != "" else "loot"
 	var u: Node3D = pick
+	_send_worker(b, u, job)
+	var match_txt: String = "对口" if _job_prof_bonus(job, _prof_of(u)) > 1.0 else "不对口"
+	_toast("%s +1 · %s（%s，效率 %d%%）" % [str(JOB_NAMES.get(job, "工人")), _prof_name(u), match_txt, int(_unit_eff(u) * 100.0)])
+	return true
+
+func _send_worker(b: Dictionary, u: Node3D, job: String) -> void :
 	u.set_meta("bld", b)
 	u.set_meta("st", {})
 	u.set_meta("job", job)
@@ -13667,8 +14808,7 @@ func _assign_worker(b: Dictionary) -> bool:
 	u.set_meta("path", _nav_path(u.position, d))
 	u.set_meta("pidx", 0)
 	b["workers"] = _count_bld_workers(b)
-	_toast("%s +1" % str(JOB_NAMES.get(job, "工人")))
-	return true
+
 
 func _release_worker(b: Dictionary) -> void :
 	var to_release: Array = []
@@ -13832,6 +14972,7 @@ func _put_carry_into_vehicle(u: Node3D, v: Dictionary) -> void :
 
 
 func _survivors_tick(delta: float, raw: float) -> void :
+	_needs_tick(delta)
 	var lost: Array = []
 	for s in survivors:
 		if not is_instance_valid(s):
@@ -13937,8 +15078,12 @@ func _survivors_tick(delta: float, raw: float) -> void :
 		var cd: float = float(s.get_meta("cd", 0.0)) - delta
 		if cd <= 0.0:
 			cd = 0.0
-			if ammo > 0:
-				var tgt := _nearest_zombie(s.position, UNIT_RANGE)
+			var wsi: int = int(s.get_meta("squad", -1))
+			var wkey2: String = _squad_wkey(wsi)
+			var wd2: Dictionary = _wpn(wkey2)
+			var need_ammo: int = int(wd2["ammo"])
+			if ammo >= need_ammo and need_ammo > 0:
+				var tgt := _nearest_zombie(s.position, float(wd2["rng"]))
 				if not tgt.is_empty():
 					var mult := 1.0
 					if bool(s.get_meta("inside", false)):
@@ -13946,14 +15091,19 @@ func _survivors_tick(delta: float, raw: float) -> void :
 						var bb: Dictionary = s.get_meta("bld", {})
 						if not bb.is_empty():
 							mult *= _squad_cross(bb, s)
-					var wm := 1.0
-					var wcd := UNIT_CD
-					tgt["hp"] -= UNIT_DMG * mult * wm
-					ammo = max(0, ammo - 1)
-					cd = wcd
+					var wm: float = _unit_eff(s)
+					tgt["hp"] -= float(wd2["dmg"]) * mult * wm
+					ammo = max(0, ammo - need_ammo)
+					cd = float(wd2["cd"])
 					tgt["flash"] = 0.2
 					_beam(s.position + Vector3(0, 1.6, 0), tgt["n"].position + Vector3(0, 1.1, 0))
 					_play_sfx(SFX_SHOT, -12.0)
+				elif ammo <= 0:
+					# 没子弹贴身就抡枪托
+					var tgt2 := _nearest_zombie(s.position, 2.6)
+					if not tgt2.is_empty():
+						tgt2["hp"] -= 1.5 * _unit_eff(s)
+						cd = 0.9
 		s.set_meta("cd", cd)
 	for s in lost:
 		survivors.erase(s)
@@ -15277,11 +16427,13 @@ func _type_icon_texture(key: String) -> ImageTexture:
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	var base: Color = _type_color(key)
-	var border: Color = base.lightened(0.35)
-	var fill: Color = base.darkened(0.28)
+	# 《无感染区》式徽标：近黑圆盘 + 一圈高亮描边 + 极简白色符号
+	var border: Color = base.lightened(0.42)
+	var fill: Color = Color(0.055, 0.075, 0.075, 0.98)
 	_disc_paint(img, Vector2(64, 64), 56.0, border)
-	_disc_paint(img, Vector2(64, 64), 49.0, fill)
-	_draw_symbol(img, key, Color(0.98, 0.99, 1.0), fill)
+	_disc_paint(img, Vector2(64, 64), 50.5, fill)
+	_disc_paint(img, Vector2(64, 64), 48.5, Color(base.r, base.g, base.b, 0.22))
+	_draw_symbol(img, key, Color(0.97, 1.0, 1.0), fill)
 	var tex := ImageTexture.create_from_image(img)
 	_icon_cache[key] = tex
 	return tex
@@ -16659,6 +17811,21 @@ func _toggle_squad_list() -> void :
 
 
 
+func _squad_cycle_weapon(i: int) -> void :
+	if i < 0 or i >= squad_weapon.size():
+		return
+	var nk: String = _next_wpn(_squad_wkey(i))
+	var wd: Dictionary = _wpn(nk)
+	if not _can_buy_wpn(nk):
+		_toast("换%s不够：要 %d 研究 / %d 废料 / %d 弹药" % [str(wd["n"]), int(wd["tech"]), int(wd["scrap"]), int(wd["ammo_cost"])])
+		return
+	_pay_wpn(nk)
+	squad_weapon[i] = nk
+	_toast("%s队换装%s：伤害 %d · 射程 %d 米" % [SQUAD_LETTERS[i], str(wd["n"]), int(wd["dmg"]), int(wd["rng"])])
+	_play_sfx(SFX_BUILD, -10.0)
+	_refresh_squad_list()
+	_save_game()
+
 func _squad_dismount(i: int) -> void :
 	var v: Dictionary = {}
 	for cv in vehicles:
@@ -16684,10 +17851,21 @@ func _refresh_squad_list() -> void :
 	for i in range(5):
 		var row: Dictionary = squad_rows[i]
 		var info: Label = row["info"]
+		var prof_lb: Label = row["prof"]
 		if squads[i].is_empty():
 			info.text = "空队 · 点 + 编入无业游民"
+			prof_lb.text = ""
+			row["gun"].text = _wpn_name(_squad_wkey(i))
 		else:
 			info.text = "%s · %d 人" % [_squad_state_text(i), squads[i].size()]
+			var tags: Array = []
+			var eff_sum := 0.0
+			for u in squads[i]:
+				if not is_instance_valid(u):
+					continue
+				tags.append(_prof_name(u))
+				eff_sum += _unit_eff(u)
+			prof_lb.text = "%s · %s · 劳动 %d%%" % ["·".join(tags), _wpn_name(_squad_wkey(i)), int(100.0 * eff_sum / maxf(1.0, float(squads[i].size()))) ]
 		var hprow: HBoxContainer = row["hprow"]
 		for c in hprow.get_children():
 			c.queue_free()
@@ -18550,6 +19728,11 @@ func _build_structure_visual(n: Node3D, kind: String) -> void :
 
 func _dawn() -> void :
 	_set_phase("day")
+	var sea_old: int = season
+	season = _season_of_day(day)
+	if season != sea_old:
+		_apply_season()
+		_toast("换季了 · %s" % str(SEASON_NAMES[season]))
 	if day % 1 == 0:
 		_radio("【无线电】这里是应急频道……第 %d 天，天亮了。抓紧时间搜刮，入夜后不要开灯。" % day)
 	if OS.has_environment("FORCERAIN"):
@@ -18572,18 +19755,19 @@ func _dawn() -> void :
 		if brole == "" or bool(b.get("breached", false)):
 			continue
 		var bw: int = int(b["workers"])
+		var pw: float = _bld_work_power(b)
 		if brole == "kitchen":
-			_deposit("food", 2 + 2 * bw)
+			_deposit("food", 1 + int(round(pw * 2.2)))
 		elif brole == "lab":
-			tech += 1 + bw
+			tech += 1.0 + pw * 1.2
 		elif brole == "depot":
-			_deposit("scrap", 2)
-			_deposit("wood", 2)
+			_deposit("scrap", 1 + int(round(pw * 0.7)))
+			_deposit("wood", 1 + int(round(pw * 0.7)))
 		elif brole == "shelter":
 			shelters += 1
 		elif brole == "clinic":
 			for u in survivors:
-				u.set_meta("hp", min(100.0, float(u.get_meta("hp", 100.0)) + 8.0 + 4.0 * float(bw)))
+				u.set_meta("hp", min(100.0, float(u.get_meta("hp", 100.0)) + 6.0 + 5.0 * pw))
 	survivor_cap = 8 + shelters * 2
 	if shelters > 0:
 		_toast("避难所 %d 栋 · 人口上限 %d" % [shelters, survivor_cap])
@@ -18789,8 +19973,8 @@ func _recruit() -> void :
 
 func _add_survivor() -> void :
 	var a := rng.randf() * TAU
-	_spawn_unit(camp_pos + Vector3(cos(a) * 8.5, 0, sin(a) * 8.5), true)
-	_toast("一名无业游民加入，等待分配岗位")
+	var nu: Node3D = _spawn_unit(camp_pos + Vector3(cos(a) * 8.5, 0, sin(a) * 8.5), true)
+	_toast("新幸存者加入 · 职业：%s（%s）" % [_prof_name(nu), str(PROFS.get(_prof_of(nu), {}).get("d", "无加成"))])
 
 func _repair() -> void :
 	if scrap < REPAIR_COST:
@@ -18871,6 +20055,20 @@ func _dbg_pick_at(px: Vector2) -> void :
 
 
 func _save_shot_named(fname: String) -> void :
+	if OS.has_environment("SHOTNOSHADOW"):
+		if sun != null:
+			sun.shadow_enabled = false
+		if moon != null:
+			moon.shadow_enabled = false
+	if OS.has_environment("PROBESCAN"):
+		_probe_scan()
+	if OS.has_environment("RAYPX"):
+		for grp2 in str(OS.get_environment("RAYPX")).split(";"):
+			var p2: PackedStringArray = grp2.split(",")
+			if p2.size() >= 2:
+				var vpx := Vector2(float(p2[0]), float(p2[1]))
+				var rinfo: String = _ray_mesh_hit(vpx)
+				print("RAYHIT px=", vpx, " -> ", rinfo)
 	if OS.has_environment("PICKPX"):
 		var pp: PackedStringArray = str(OS.get_environment("PICKPX")).split(",")
 		if pp.size() >= 2:
@@ -18879,6 +20077,69 @@ func _save_shot_named(fname: String) -> void :
 	var im: Image = get_viewport().get_texture().get_image()
 	im.save_png("user://" + fname)
 	print("SHOT_NAMED ", fname)
+	var mr3: Node = city_root
+	if OS.has_environment("LAYERSEQ") and city_root != null and fname == "mk_1.png":
+		var ims: Image = get_viewport().get_texture().get_image()
+		ims.save_png("user://lay_0.png")
+		var steps: Array = []
+		for k in city_root.get_children():
+			if str(k.name) == "Landcover" or str(k.name) == "Grassland":
+				steps.append(k)
+		steps.append("water")
+		var done_k := 0
+		for sp in steps:
+			if sp is Node3D:
+				(sp as Node3D).visible = false
+				done_k += 1
+			else:
+				for wm2 in city_root.find_children("*", "MeshInstance3D", true, false):
+					var wmi2 := wm2 as MeshInstance3D
+					if wmi2 != null and wmi2.material_override == _water_mat:
+						wmi2.visible = false
+				done_k += 1
+			await RenderingServer.frame_post_draw
+			var ims2: Image = get_viewport().get_texture().get_image()
+			ims2.save_png("user://lay_%d.png" % done_k)
+			print("LAYERSEQ step=", done_k, " ", sp if sp is Node3D else "water")
+		# 再叠加隐藏道路
+		for rk in city_root.find_children("Road*", "Node3D", true, false):
+			rk.visible = false
+		for pk in city_root.find_children("Plaza*", "Node3D", true, false):
+			pk.visible = false
+		for rk2 in city_root.find_children("RoadsA", "Node3D", true, false):
+			rk2.visible = false
+		await RenderingServer.frame_post_draw
+		var ims3: Image = get_viewport().get_texture().get_image()
+		ims3.save_png("user://lay_r.png")
+		print("LAYERSEQ step=r")
+		for bk in buildings:
+			var bn: Variant = bk.get("node", null)
+			if bn != null and is_instance_valid(bn):
+				(bn as Node3D).visible = false
+		await RenderingServer.frame_post_draw
+		var ims4: Image = get_viewport().get_texture().get_image()
+		ims4.save_png("user://lay_b.png")
+		print("LAYERSEQ step=b")
+	if OS.has_environment("GRPSHOT") and mr3 != null:
+		var kids: Array = mr3.get_children()
+		var gi2 := 0
+		for kk in kids:
+			var kid3 := kk as Node3D
+			if kid3 == null:
+				continue
+			var nmk := String(kid3.name)
+			var mc := kid3.find_children("*", "MeshInstance3D", true, false).size()
+			if mc <= 0:
+				continue
+			kid3.visible = false
+			await RenderingServer.frame_post_draw
+			var im2: Image = get_viewport().get_texture().get_image()
+			im2.save_png("user://grp_%d_%s.png" % [gi2, nmk])
+			print("GRPSHOT ", gi2, " ", nmk, " meshes=", mc)
+			kid3.visible = true
+			gi2 += 1
+			if gi2 >= 30:
+				break
 
 func _hq_transition_test() -> void :
 	var cands2: Array = _pick_candidates()
@@ -19353,8 +20614,10 @@ func _shot_mode() -> void :
 		var mc: Array = _pick_candidates()
 		if mc.size() > 0:
 			_choose_hq(mc[0])
-		_set_phase("day")
+		phase = "day"
+		phase_t = 120.0
 		time_scale = 0.0
+		_apply_daylight()
 		await get_tree().create_timer(1.2).timeout
 		if not squads.is_empty() and not squads[0].is_empty():
 			var u0: Node3D = squads[0][0]
@@ -20144,6 +21407,9 @@ func _shot_mode() -> void :
 		_dump_tree()
 	if OS.has_environment("DUMPNODES"):
 		_dump_nodes()
+	if OS.has_environment("PROBESCAN"):
+		_probe_scan()
+		await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
 	img.save_png("user://shot.png")
 	print("SHOT_SAVED ", ProjectSettings.globalize_path("user://shot.png"))
@@ -20263,12 +21529,28 @@ func _lan_on_peer_in(id: int) -> void:
 
 func _lan_on_peer_out(id: int) -> void:
 	lan_conn = maxi(0, lan_conn - 1)
-	lan_status = "对方离开了房间"
 	lan_client_ready = false
 	lan_client_map_ok = false
-	lan_started = false
-	_lan_clear_remote()
-	print("LAN_PEER_OUT ", id)
+	print("LAN_PEER_OUT ", id, " role=", lan_role, " started=", lan_started)
+	if lan_role == 1 and lan_started:
+		# 房主视角：队友只是"下线"，不是整局结束。
+		# 他的小队撤回/消失，他的建筑、哨塔、总部标识留在图上（只是镜像，不参与交战）。
+		lan_ally_offline = true
+		lan_ally_structs = (remote.get("s", []) as Array).duplicate(true)
+		lan_ally_camp = (remote.get("c", []) as Array).duplicate(true)
+		for m in remote_units:
+			if is_instance_valid(m):
+				m.queue_free()
+		remote_units.clear()
+		remote_squad_marks = []
+		remote = {"n": lan_ally_name if lan_ally_name != "" else "队友营地", "c": lan_ally_camp, "u": [], "s": lan_ally_structs}
+		_lan_apply_remote()
+		lan_status = "队友已离线：他的小队已下线，建筑与标识保留"
+		_toast("队友离线：他的小队已下线，建筑与总部标识保留")
+	else:
+		lan_status = "对方离开了房间"
+		lan_started = false
+		_lan_clear_remote()
 	_lan_refresh_panel()
 
 func _lan_on_joined() -> void:
@@ -20303,6 +21585,59 @@ func _lan_host_gone() -> void :
 	_lan_refresh_panel()
 
 # ---------------- RPC：握手 ----------------
+
+@rpc("authority", "call_remote", "reliable")
+func net_host_exit() -> void:
+	if lan_role != 2:
+		return
+	_toast("房主退出了游戏，本局结束")
+	time_scale = 0.0
+	_save_game()
+	_lan_close()
+	_lan_clear_remote()
+	_back_to_menu()
+
+@rpc("authority", "call_remote", "reliable")
+func net_save_sync(d: Dictionary) -> void:
+	if lan_role != 2:
+		return
+	# 房主把自己的最新进度发过来：日夜/资源/总部血量/建筑归属与库存 + 队友镜像数据
+	if d.has("day"):
+		day = int(d.get("day", day))
+		season = _season_of_day(day)
+		_apply_season()
+	scrap = int(d.get("scrap", scrap))
+	food = int(d.get("food", food))
+	ammo = int(d.get("ammo", ammo))
+	med = int(d.get("med", med))
+	wood = int(d.get("wood", wood))
+	fuel = int(d.get("fuel", fuel))
+	tech = float(d.get("tech", tech))
+	camp_hp = float(d.get("hp", camp_hp))
+	for rec in d.get("blds", []):
+		var px2: float = float(rec[0])
+		var pz2: float = float(rec[1])
+		var bestb: Dictionary = {}
+		var bdist := 6.0
+		for bb in buildings:
+			var dd: float = Vector2(bb["pos"].x - px2, bb["pos"].z - pz2).length()
+			if dd < bdist:
+				bdist = dd
+				bestb = bb
+		if bestb.is_empty():
+			continue
+		bestb["stock"] = float(rec[2])
+		var rl := str(rec[3])
+		if rl != "":
+			bestb["role"] = rl
+			_mark_role(bestb)
+	if d.has("ally"):
+		var al: Dictionary = d.get("ally", {})
+		lan_ally_name = str(al.get("nm", ""))
+		lan_ally_structs = (al.get("s", []) as Array).duplicate(true)
+		lan_ally_camp = (al.get("c", []) as Array).duplicate(true)
+	print("LAN_SAVE_SYNC day=", day, " blds=", (d.get("blds", []) as Array).size())
+
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_hello(nm: String) -> void:
@@ -20541,6 +21876,19 @@ func _lan_gen_remote_map(path: String) -> void:
 func net_client_ready() -> void:
 	lan_client_ready = true
 	lan_client_map_ok = true
+	if lan_role == 1:
+		# 客户端地图就绪：把房主当前最新进度同步过去（上次存档的改动直接生效）
+		var rid2: int = multiplayer.get_remote_sender_id()
+		var bl: Array = []
+		for bb2 in buildings:
+			if str(bb2.get("role", "")) == "" and float(bb2.get("stock", 0.0)) <= 0.0:
+				continue
+			bl.append([bb2["pos"].x, bb2["pos"].z, float(bb2.get("stock", 0.0)), str(bb2.get("role", ""))])
+		net_save_sync.rpc_id(rid2, {
+			"day": day, "scrap": scrap, "food": food, "ammo": ammo, "med": med, "wood": wood, "fuel": fuel, 
+			"tech": tech, "hp": camp_hp, "blds": bl, 
+			"ally": {"nm": lan_ally_name, "off": lan_ally_offline, "s": lan_ally_structs, "c": lan_ally_camp}, 
+		})
 	if lan_host_map_ok:
 		lan_status = "双方都已就绪，可以开始游戏"
 	else:
@@ -20560,6 +21908,20 @@ func net_lobby(st: Dictionary) -> void:
 	_lan_refresh_panel()
 
 # ---------------- 开局 ----------------
+
+func _peek_save_json(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var pf := FileAccess.open(path, FileAccess.READ)
+	if pf == null:
+		return {}
+	var txt := pf.get_as_text()
+	pf.close()
+	var d = JSON.parse_string(txt)
+	if typeof(d) != TYPE_DICTIONARY:
+		return {}
+	return d
+
 
 func _lan_begin_as_host() -> void :
 	if lan_role != 1:
@@ -20613,6 +21975,15 @@ func _lan_begin_as_host() -> void :
 			net_lobby.rpc_id(rid, {"host_ok": false, "client_ok": false, "msg": "房主地图生成失败，请等他重选地图"})
 			return
 		lan_world_ready = true
+		# 联机存档独立：同一张地图时，房主开房即可直接读回上次联机进度
+		if FileAccess.file_exists("user://lan_save.json"):
+			active_save_path = "user://lan_save.json"
+			var prev := _peek_save_json("user://lan_save.json")
+			if not prev.is_empty() and str(prev.get("mjson", "")) == src:
+				if _load_game():
+					lan_from_save = true
+					lan_src_label = "联机存档 · 第 %d 天" % day
+					_toast("已载入联机存档（第 %d 天）" % day)
 	lan_host_map_ok = true
 	net_lobby.rpc_id(rid, {"host_ok": true, "client_ok": lan_client_map_ok, "msg": "房主地图已就绪，正在发送"})
 	lan_status = "发送地图 …"
@@ -20739,6 +22110,75 @@ func _lan_linked() -> bool:
 	if pp == null:
 		return false
 	return pp.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
+
+func _lan_peer_rtt(id: int) -> int:
+	if id <= 0:
+		return -1
+	var enet := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if enet == null:
+		return -1
+	var pkt: ENetPacketPeer = enet.get_peer(id)
+	if pkt == null:
+		return -1
+	var v: float = float(pkt.get_statistic(ENetPacketPeer.PEER_ROUND_TRIP_TIME))
+	return int(v)
+
+
+func _lan_hud_tick() -> void:
+	# 联机时屏幕右上角小字：两人名字 + 延迟；在线绿字、离线白字
+	if lan_hud_me == null:
+		lan_hud_me = Label.new()
+		lan_hud_me.add_theme_font_size_override("font_size", 13)
+		lan_hud_me.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+		lan_hud_me.add_theme_constant_override("shadow_offset_x", 1)
+		lan_hud_me.add_theme_constant_override("shadow_offset_y", 1)
+		lan_hud_me.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		lan_hud_me.anchor_left = 1.0
+		lan_hud_me.anchor_right = 1.0
+		lan_hud_me.offset_left = -300.0
+		lan_hud_me.offset_right = -96.0
+		lan_hud_me.offset_top = 86.0
+		lan_hud_me.offset_bottom = 104.0
+		lan_hud_me.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(lan_hud_me)
+		lan_hud_ally = Label.new()
+		lan_hud_ally.add_theme_font_size_override("font_size", 13)
+		lan_hud_ally.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+		lan_hud_ally.add_theme_constant_override("shadow_offset_x", 1)
+		lan_hud_ally.add_theme_constant_override("shadow_offset_y", 1)
+		lan_hud_ally.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		lan_hud_ally.anchor_left = 1.0
+		lan_hud_ally.anchor_right = 1.0
+		lan_hud_ally.offset_left = -300.0
+		lan_hud_ally.offset_right = -96.0
+		lan_hud_ally.offset_top = 104.0
+		lan_hud_ally.offset_bottom = 122.0
+		lan_hud_ally.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(lan_hud_ally)
+	var show: bool = lan_started
+	if lan_hud_me != null:
+		lan_hud_me.visible = show
+	if lan_hud_ally != null:
+		lan_hud_ally.visible = show
+	if not show:
+		return
+	var pid: int = _lan_peer_id()
+	var me_name: String = lan_name
+	if me_name == "":
+		me_name = "我"
+	lan_hud_me.text = "%s（%s）  本机" % [me_name, "房主" if lan_role == 1 else "队友"]
+	lan_hud_me.add_theme_color_override("font_color", Color(0.55, 0.98, 0.62))
+	var an: String = lan_peer_name if lan_peer_name != "" else lan_ally_name
+	if an == "":
+		an = "队友"
+	if pid > 0 and not lan_ally_offline:
+		var r: int = _lan_peer_rtt(pid)
+		lan_hud_ally.text = "%s  %s" % [an, ("%dms" % r) if r >= 0 else "在线"]
+		lan_hud_ally.add_theme_color_override("font_color", Color(0.55, 0.98, 0.62))
+	else:
+		lan_hud_ally.text = "%s  离线" % an
+		lan_hud_ally.add_theme_color_override("font_color", Color(0.92, 0.94, 0.96))
+
 
 func _lan_send_snap() -> void:
 	if not _lan_linked():

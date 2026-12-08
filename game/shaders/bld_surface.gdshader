@@ -11,6 +11,8 @@ uniform float tint_amt = 0.5;
 uniform float grime_amt = 1.0;
 uniform vec3 emis_col = vec3(0.045, 0.045, 0.05);
 uniform float emis_pow = 1.0;
+// 季节积雪盖：1 = 冬季屋顶压白，0 = 春夏秋露本来的水泥顶
+uniform float snowcap = 0.0;
 
 varying vec3 wpos;
 varying vec3 wnrm;
@@ -64,6 +66,7 @@ void fragment() {
 		float rp = sin(wpos.x * 0.31 + sin(wpos.z * 0.27) * 2.2) * sin(wpos.z * 0.24 - sin(wpos.x * 0.19) * 1.8);
 		roof_c *= 1.0 - 0.30 * smoothstep(0.25, 0.9, rp);
 		float edge = smoothstep(0.0, 2.2, min(min(wpos.x, -wpos.x), 1.0));
+		roof_c = mix(roof_c, vec3(0.88, 0.90, 0.93) * (0.70 + 0.36 * rl), clamp(snowcap, 0.0, 1.0));
 		alb = mix(alb, roof_c * mix(0.82, 1.0, edge), up);
 	}
 

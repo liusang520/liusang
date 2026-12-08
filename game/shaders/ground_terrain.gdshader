@@ -20,6 +20,9 @@ uniform float blend_noise = 0.0;     // 分区随机偏移，不同地图不一�
 uniform float layer_bias = 0.0;      // 层偏移：绿地往腐殖土推，工业往废土推
 uniform float veg = 0.0;             // 植被覆盖：0 裸土 → 1 荒地草皮（绿地专用，土上长草而不是刷绿漆）
 uniform vec3 veg_col : source_color = vec3(0.30, 0.38, 0.16);
+// 冬雪覆盖：0 原样 → 1 全城压成灰白（《无感染区》那种冬季航拍调子）
+uniform float snow = 0.0;
+uniform vec3 snow_col : source_color = vec3(0.76, 0.79, 0.83);
 
 varying vec3 wpos;
 
@@ -126,6 +129,16 @@ void fragment() {
 	// 去饱和：实拍土太艳，压回灰褐废土色
 	float lum = dot(col, vec3(0.30, 0.56, 0.14));
 	col = mix(vec3(lum), col, 1.0 - desat * 0.55);
+
+	// 冬雪：整片压成灰白，用贴图明暗保颗粒，暗处露出车辙/裸土
+	if (snow > 0.001) {
+		float sl = dot(col, vec3(0.299, 0.587, 0.114));
+		vec3 sc = snow_col * (0.78 + 0.38 * sl);
+		sc = mix(sc, vec3(0.44, 0.46, 0.49) * (0.72 + 0.45 * sl), smoothstep(0.55, 0.18, sl));
+		// 雪面自身的高低起伏：低频噪声做灰阶差，免得整片像一张白纸
+		sc *= 0.90 + 0.16 * mac;
+		col = mix(col, sc, clamp(snow, 0.0, 1.0));
+	}
 
 	// 微法线：只用屏幕空间梯度 + 一次采样近似，省掉两次额外贴图读取（手机上是纯带宽浪费）
 	vec2 duv = uvw * detail_scale;

@@ -41,5 +41,5 @@ void fragment() {
 	ROUGHNESS = rough;
 	SPECULAR = spec;
 	METALLIC = shutter * 0.45;
-	EMISSION = vec3(0.98, 0.74, 0.42) * lit * 0.85;
+	EMISSION = vec3(0.98, 0.74, 0.42) * lit * 0.45;
 }

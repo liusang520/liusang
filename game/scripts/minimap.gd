@@ -27,15 +27,24 @@ func _draw() -> void:
 	var ctr: Vector2 = s * 0.5
 	var half: float = 1100.0
 	var sc: float = (min(s.x, s.y) * 0.5 - 4.0) / half
-	draw_rect(Rect2(Vector2.ZERO, s), Color(0.05, 0.08, 0.09, 0.88), true)
-	draw_rect(Rect2(Vector2.ZERO, s), Color(0.45, 0.75, 0.6, 0.6), false, 1.5)
+	# 《无感染区》2D 地图配色：深青黑底 + 白色虚线边界
+	draw_rect(Rect2(Vector2.ZERO, s), Color(0.030, 0.066, 0.076, 0.92), true)
+	var bc := Color(0.86, 0.93, 0.92, 0.55)
+	draw_dashed_line(Vector2(2, 2), Vector2(s.x - 2, 2), bc, 1.0, 7.0)
+	draw_dashed_line(Vector2(2, s.y - 2), Vector2(s.x - 2, s.y - 2), bc, 1.0, 7.0)
+	draw_dashed_line(Vector2(2, 2), Vector2(2, s.y - 2), bc, 1.0, 7.0)
+	draw_dashed_line(Vector2(s.x - 2, 2), Vector2(s.x - 2, s.y - 2), bc, 1.0, 7.0)
 	if main_ref == null:
 		return
 	# 建筑
 	for b in main_ref.buildings:
 		var v: Vector2 = _w2v(b["pos"], half, ctr, sc)
-		var r: float = max(1.5, float(b["rad"]) * sc)
-		draw_circle(v, r, Color(0.45, 0.47, 0.5, 0.8))
+		var r: float = max(1.8, float(b["rad"]) * sc)
+		var brole: String = str(b.get("role", ""))
+		var col := Color(0.30, 0.58, 0.46, 0.9) if brole != "" else Color(0.34, 0.40, 0.41, 0.85)
+		if bool(b.get("breached", false)):
+			col = Color(0.72, 0.26, 0.22, 0.9)
+		draw_rect(Rect2(v.x - r, v.y - r, r * 2.0, r * 2.0), col, true)
 	# 墙
 	for st in main_ref.structures:
 		var kind: String = str(st["type"])
