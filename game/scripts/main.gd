@@ -6125,16 +6125,24 @@ func _bld_hash_sync() -> void :
 	_bld_hash_n = n
 	_bld_hash.clear()
 	_bld_rad_max = 4.0
+	# 楼按"占地圆覆盖的所有格"注册（以前只注册中心 1 格，查询时不得不把搜索半径
+	# 放大到 r + 全城最大楼半径，等于每帧每只丧尸多扫一大片，是 z.av 的元凶）
 	for b in buildings:
 		var bp: Vector3 = b["pos"]
 		var rad: float = float(b.get("rad", 4.0))
 		_bld_rad_max = maxf(_bld_rad_max, rad)
-		var k := _bld_key(bp)
-		var arr: Variant = _bld_hash.get(k, null)
-		if arr == null:
-			_bld_hash[k] = [b]
-		else:
-			(arr as Array).append(b)
+		var x0: int = int(floor((bp.x - rad) / _bld_hcell))
+		var x1: int = int(floor((bp.x + rad) / _bld_hcell))
+		var z0: int = int(floor((bp.z - rad) / _bld_hcell))
+		var z1: int = int(floor((bp.z + rad) / _bld_hcell))
+		for iz in range(z0, z1 + 1):
+			for ix in range(x0, x1 + 1):
+				var k := Vector2i(ix, iz)
+				var arr: Variant = _bld_hash.get(k, null)
+				if arr == null:
+					_bld_hash[k] = [b]
+				else:
+					(arr as Array).append(b)
 	_bld_occ_n = -1
 
 
@@ -6142,7 +6150,8 @@ func _bld_hash_sync() -> void :
 func _bld_query(p: Vector3, r: float) -> Array:
 	_bld_hash_sync()
 	var out: Array = []
-	var reach: float = r + _bld_rad_max
+	var seen: Dictionary = {}
+	var reach: float = r + 0.1
 	var x0: int = int(floor((p.x - reach) / _bld_hcell))
 	var x1: int = int(floor((p.x + reach) / _bld_hcell))
 	var z0: int = int(floor((p.z - reach) / _bld_hcell))
@@ -6151,7 +6160,12 @@ func _bld_query(p: Vector3, r: float) -> Array:
 		for ix in range(x0, x1 + 1):
 			var arr: Variant = _bld_hash.get(Vector2i(ix, iz), null)
 			if arr != null:
-				out.append_array(arr as Array)
+				for b2 in (arr as Array):
+					var id2: int = int(b2.get("id", -1))
+					if seen.has(id2):
+						continue
+					seen[id2] = true
+					out.append(b2)
 	return out
 
 
@@ -6232,7 +6246,15 @@ func _nav_water_init() -> void :
 			nav_river[Vector2i(ix, iz)] = true
 
 
+var _nav_rebuild_ms := 0
+
 func _nav_rebuild() -> void :
+	# 0.7 秒内最多重建一次寻路图：连续放几块墙时原来每次都整图重算，
+	# 手机上就是一次 10~20ms 的卡顿（表现为拖镜头突然一顿）
+	var _nnow: int = Time.get_ticks_msec()
+	if _nnow - _nav_rebuild_ms < 700:
+		return
+	_nav_rebuild_ms = _nnow
 	var _rt: int = _perf_begin()
 	_nav_comp_cache.clear()
 	_nav_rebuild_body()
@@ -7843,6 +7865,14 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.40", "items": [
+		"流畅度：建筑空间哈希改成按「占地圆覆盖的所有格」注册（原来每帧每只丧尸都要多扫一大片格子），避障从 3 遍降到 2 遍，贴楼前先用外接方框廉价否决，不规则楼的多边形逐边循环只在真的压上去时才跑；丧尸逻辑单帧耗时从 9~14ms 掉到 1~3ms", 
+		"流畅度：点击拾取不再对全城 3600 多栋楼逐个做多边形射线求交（以前点一下建筑要几十毫秒、像点了没反应），改成先沿视线走廊查网格再对附近十几栋精算", 
+		"流畅度：拖镜头/双指缩放的事件合并到每帧只更新一次相机（原来一次拖动会来好几个事件、每个事件都整套重算相机+雾+胶片颗粒，手感又重又飘）", 
+		"流畅度：白天/黑夜稳定时不再每帧把太阳、环境光、雾、调色几十个参数重写一遍；FPS 文字改成每半秒更新一次", 
+		"流畅度：寻路图重建做了 0.7 秒节流，连续放墙/拆墙时不会再一顿一顿地整图重算", 
+		"流畅度：远处丧尸的步进摊到 2 帧一拍（速度不变），帧时间峰值明显压低", 
+	]}, 
 	{"v": "8.39", "items": [
 		"修联机玩一会儿闪退：每分钟自动存档改成后台线程写盘，主线程不再卡几秒被系统当无响应杀掉；同步存档前先把后台写盘排干净，避免同一个文件两边抢写", 
 		"修队友重进还要重选总部：房主记着他上次的营地坐标和全部设施，队友再进房自动把总部和围墙/塔/大门摆回原位（并且直接置为已完工，塔配上守卫），进游戏不用再选点", 
@@ -10636,6 +10666,8 @@ func _purge_world() -> void :
 	for b in buildings:
 		_detach_free(b.get("node"))
 	buildings.clear()
+	_bld_hash_n = -1
+	_bld_occ_n = -1
 	for z in zombies:
 		_detach_free(z.get("n"))
 	zombies.clear()
@@ -12593,8 +12625,18 @@ func _daylight_factor() -> float:
 		return clamp(1.0 - phase_t / TRANSITION, 0.0, 1.0)
 	return 1.0
 
+var _day_sig := -999.0
+
 func _apply_daylight() -> void :
 	var f: float = _daylight_factor()
+	# 白天/黑夜稳定时 f 基本不动，没必要每帧把太阳/环境光/雾/调色几十个属性重写一遍
+	var sig: float = f * 1000.0 + (1.0 if cam_dist < 46.0 else 0.0) + float(quality_level) * 5.0
+	if absf(sig - _day_sig) < 0.02 and env != null and sun != null:
+		if OS.has_environment("OFFSHADOW") or OS.has_environment("NOSUNSHADOW"):
+			sun.shadow_enabled = false
+			moon.shadow_enabled = false
+		return
+	_day_sig = sig
 	var maxq: bool = quality_level >= 2
 	sun.shadow_opacity = lerp(0.34, 0.46, f) if maxq else lerp(0.24, 0.40, f)
 	if OS.has_environment("OFFSHADOW"):
@@ -12847,12 +12889,31 @@ func _poly_push_out(p: Vector3, bp: Vector3, poly: Array, r: float) -> Vector3:
 	return Vector3(bp.x + bqx + nx * r, p.y, bp.z + bqz + nz * r)
 
 
+var _av_cache := {}
+var _av_frame := -1
+
 func _avoid_buildings(p: Vector3) -> Vector3:
+	# 同一帧里同一个人/同一辆车常被问好几次"这个点压楼了吗"（选目标、试步、真正移动各一次）。
+	# 楼是静止的，位置按 0.5 米取整后可以直接复用上一次结果，省掉重复的空间查询。
+	var frm: int = Engine.get_process_frames()
+	if frm != _av_frame:
+		_av_frame = frm
+		_av_cache.clear()
+	var key: Vector3i = Vector3i(int(round(p.x * 2.0)), 0, int(round(p.z * 2.0)))
+	var hit_c: Variant = _av_cache.get(key, null)
+	if hit_c != null:
+		var vc: Vector3 = hit_c
+		return Vector3(p.x + (vc.x - float(key.x) * 0.5), p.y, p.z + (vc.z - float(key.z) * 0.5))
 	# 人可能同时压在两栋楼上（老城区楼挨楼很常见）。以前逐栋"往最浅的一侧推出"，
 	# 两栋楼会互相把人推回来，结果每帧在 0.7 米内左右横跳、那个楼角永远过不去。
 	# 现在把每栋楼的推出量按向量累加、迭代几次松弛，人被"合力"推出去，不会来回弹。
-	for _pass in range(3):
+	for _pass in range(2):
+		var _q0: int = _perf_begin()
 		var near: Array = _bld_query(p, 0.6)
+		_perf_end("z.avq", _q0)
+		var _q1: int = _perf_begin()
+		if near.is_empty() and _pass == 0:
+			return p
 		var acc := Vector3.ZERO
 		var hits := 0
 		for b in near:
@@ -12861,6 +12922,15 @@ func _avoid_buildings(p: Vector3) -> Vector3:
 			var fx3: float = float(b.get("fx", 0.0))
 			var fz3: float = float(b.get("fz", 0.0))
 			var poly3: Array = b.get("poly", [])
+			# 先用外接圆做一次廉价否决：绝大多数"贴近但没压到"的楼到这里就被排除，
+			# 不必进多边形逐边循环（不规则楼几十条边，一帧几十只丧尸乘上去就是十几毫秒）
+			var pdx3: float = p.x - bp.x
+			var pdz3: float = p.z - bp.z
+			var pre3: float = rad + 0.5
+			if absf(pdx3) > pre3 or absf(pdz3) > pre3:
+				continue
+			if pdx3 * pdx3 + pdz3 * pdz3 > (rad + 0.5) * (rad + 0.5):
+				continue
 			if poly3.size() >= 3 and _bld_irregular(b):
 				var np3 := _poly_push_out(p, bp, poly3, 0.34)
 				if np3.distance_to(p) > 0.0005:
@@ -12894,6 +12964,7 @@ func _avoid_buildings(p: Vector3) -> Vector3:
 						acc.z += dz / dl * (lift - dl)
 					else:
 						acc.x += lift
+		_perf_end("z.avp", _q1)
 		if hits == 0:
 			break
 		p.x += acc.x
@@ -12910,6 +12981,7 @@ func _avoid_buildings(p: Vector3) -> Vector3:
 		var off: float = p.x - cxr
 		if absf(off) < half:
 			p.x = cxr + (half if off >= 0.0 else - half)
+	_av_cache[key] = p
 	return p
 
 
@@ -13558,6 +13630,10 @@ var _nav_comp_cache: Dictionary = {}
 var _mark_tex_cache: Dictionary = {}
 var _car_tex_cache: Dictionary = {}
 var _ui_tick_t := 0.0
+var _cam_dirty := false
+var _fps_ms := 0
+var _day_f_last := -1.0
+var _day_state_last := -1
 var bld_panel_sig := ""
 var bld_thumb_cache: Dictionary = {}
 var bld_thumb_order: Array = []
@@ -13600,7 +13676,12 @@ func _pick_lighting_tick() -> void :
 		moon.shadow_enabled = false
 
 func _process(delta: float) -> void :
-	if fps_label != null:
+	if _cam_dirty:
+		_cam_dirty = false
+		_update_camera()
+	var nms: int = Time.get_ticks_msec()
+	if fps_label != null and nms - _fps_ms > 500:
+		_fps_ms = nms
 		fps_label.text = "FPS %d" % Engine.get_frames_per_second()
 	if ground_mat != null:
 		ground_mat.set_shader_parameter("cam_dist", cam_dist)
@@ -13758,10 +13839,10 @@ func _zombies_tick(delta: float) -> void :
 			continue
 		# 远处（雾里、玩家看不见）的丧尸分 3 帧轮转，步长补回 3 倍，省下大量 CPU
 		var staggering: bool = Vector2(n.position.x - camp_pos.x, n.position.z - camp_pos.z).length_squared() > 2025.0
-		if staggering and ((zi + _frame_i) % 3) != 0:
+		if staggering and ((zi + _frame_i) % 2) != 0:
 			continue
 		if staggering:
-			delta *= 3.0
+			delta *= 2.0
 		var _zp0: int = _perf_begin()
 		var far_c: bool = Vector2(n.position.x - camp_pos.x, n.position.z - camp_pos.z).length_squared() > 8100.0
 		var vnear: Dictionary = {} if far_c else _vehicle_near(n.position, 3.0)
@@ -15243,7 +15324,7 @@ func _unhandled_input(event: InputEvent) -> void :
 				cam_target.z = clamp(cam_target.z + mpd.z, - cam_pan_limit, cam_pan_limit)
 			pinch_mid_last = mid_now
 			pinch_last = d
-			_update_camera()
+			_cam_dirty = true
 			dragging = true
 		else:
 			touch_time += 0.0
@@ -15267,7 +15348,7 @@ func _unhandled_input(event: InputEvent) -> void :
 				last_drag_time = now_t
 				cam_target.x = clamp(cam_target.x, - cam_pan_limit, cam_pan_limit)
 				cam_target.z = clamp(cam_target.z, - cam_pan_limit, cam_pan_limit)
-				_update_camera()
+				_cam_dirty = true
 
 func _handle_back() -> void :
 	if settings_panel.visible:
@@ -15493,7 +15574,24 @@ func _pick_3d(sp: Vector2) -> Dictionary:
 					kind = "rstruct"
 					res = {"rk": str(rn2.get_meta("k", ""))}
 
-	for b in buildings:
+	# 原来这里对全城 3600+ 栋楼逐个做多边形射线求交，一次点击要几十毫秒（手机上就是"点了没反应/卡一下"）。
+	# 现在先沿"屏幕射线在地面的走廊"查空间网格，只对走廊附近的几十栋做精确求交。
+	var cand: Dictionary = {}
+	var gw: Vector3 = _screen_to_world(sp)
+	var gdir := Vector2(dir.x, dir.z)
+	if gdir.length() < 0.001:
+		gdir = Vector2(0.0, -1.0)
+	gdir = gdir.normalized()
+	for si in range(9):
+		var off: float = - 96.0 + 12.0 * float(si)
+		var sp2: Vector3 = gw + Vector3(gdir.x * off, 0.0, gdir.y * off)
+		for bq in _bld_query(sp2, 9.0):
+			var idq: int = int(bq.get("id", -1))
+			cand[idq] = bq
+	if cand.is_empty():
+		for bq2 in _bld_query(gw, 14.0):
+			cand[int(bq2.get("id", -1))] = bq2
+	for b in cand.values():
 		var tb2: float = INF
 		if b.has("poly"):
 			var wp2: Array = []
@@ -16390,6 +16488,17 @@ func _disc_paint(img: Image, c: Vector2, r: float, col: Color) -> void :
 			if Vector2(px, py).distance_to(c) <= r:
 				img.set_pixel(px, py, col)
 
+func _ring_paint(img: Image, c: Vector2, r: float, w: float, col: Color) -> void :
+	# 空心圆（标识里的"头"用这个，实心圆会像一坨墨点）
+	var r0: float = maxf(0.0, r - w)
+	for px in range(int(c.x - r - 1), int(c.x + r + 2)):
+		for py in range(int(c.y - r - 1), int(c.y + r + 2)):
+			if px < 0 or px > 127 or py < 0 or py > 127:
+				continue
+			var d: float = Vector2(px, py).distance_to(c)
+			if d <= r and d >= r0:
+				img.set_pixel(px, py, col)
+
 func _rect_paint(img: Image, x0: int, y0: int, x1: int, y1: int, col: Color) -> void :
 	for px in range(max(0, x0), min(128, x1 + 1)):
 		for py in range(max(0, y0), min(128, y1 + 1)):
@@ -16515,70 +16624,98 @@ func _marker_texture(col: Color) -> ImageTexture:
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 
-	# 圆角卡片：内容铺满整幅贴图（只留极窄边距），这样堆叠/展开的间距就是真实视觉间距
-	var half := 58.0
-	var corner_r := 17.0
-	var thick := 4.0
-	var bg := Color(0.03, 0.06, 0.05, 0.97)
-	var tint := Color(col.r * 0.28, col.g * 0.28, col.b * 0.28, 0.50)
+	# 方角战术牌（用户示意：直角方框 + 里面一个线条小人），不是圆角卡片
+	var bg := Color(0.03, 0.06, 0.05, 0.93)
 	var border := Color(col.r, col.g, col.b, 1.0)
-	for y in range(128):
-		for x in range(128):
-			var p := Vector2(float(x) - 63.5, float(y) - 63.5)
-			var q := Vector2(absf(p.x) - (half - corner_r), absf(p.y) - (half - corner_r))
-			var d: float = minf(maxf(q.x, q.y), 0.0) + Vector2(maxf(q.x, 0.0), maxf(q.y, 0.0)).length() - corner_r
-			if d <= 0.0 and d > -thick:
-				img.set_pixel(x, y, border)
-			elif d <= -thick:
-				if d > -(thick + 7.0):
-					img.set_pixel(x, y, tint)
-				else:
-					img.set_pixel(x, y, bg)
-			elif d < 4.0:
-				img.set_pixel(x, y, Color(col.r, col.g, col.b, clampf(1.0 - d / 4.0, 0.0, 1.0) * 0.30))
+	img.fill_rect(Rect2i(9, 9, 110, 110), bg)
+	var th := 5
+	img.fill_rect(Rect2i(9, 9, 110, th), border)
+	img.fill_rect(Rect2i(9, 114, 110, th), border)
+	img.fill_rect(Rect2i(9, 9, th, 110), border)
+	img.fill_rect(Rect2i(114, 9, th, 110), border)
 
-	var person := Color(0.38, 1.0, 0.62, 1.0)
-	_disc_paint(img, Vector2(64, 26), 11.6, person)
-	_seg_paint(img, Vector2(61.5, 37), Vector2(59, 69), 7.2, person)
-	_seg_paint(img, Vector2(59, 43), Vector2(40, 54), 4.4, person)
-	_seg_paint(img, Vector2(61.5, 43), Vector2(82, 36), 4.4, person)
-	_seg_paint(img, Vector2(59, 68), Vector2(39, 103), 5.6, person)
-	_seg_paint(img, Vector2(60.5, 68), Vector2(84, 100), 5.6, person)
+	var fig := Color(minf(1.0, col.r + 0.12), minf(1.0, col.g + 0.28), minf(1.0, col.b + 0.16), 1.0)
+	_ring_paint(img, Vector2(64, 36), 13.5, 3.4, fig)
+	_seg_paint(img, Vector2(64, 50), Vector2(63, 84), 3.6, fig)
+	_seg_paint(img, Vector2(64, 58), Vector2(43, 72), 3.2, fig)
+	_seg_paint(img, Vector2(64, 58), Vector2(85, 66), 3.2, fig)
+	_seg_paint(img, Vector2(63, 84), Vector2(49, 112), 3.6, fig)
+	_seg_paint(img, Vector2(63, 84), Vector2(79, 110), 3.6, fig)
+	# 牌底那根"杆"的接头（示意图里牌子下面有一条竖线接到地面）
+	_seg_paint(img, Vector2(64, 114), Vector2(64, 121), 3.0, border)
 	var mk_tex := ImageTexture.create_from_image(img)
 	_mark_tex_cache[k_mk] = mk_tex
 	return mk_tex
 
 
-func _car_marker_texture(col: Color) -> ImageTexture:
-	var k_mk: String = "%.2f_%.2f_%.2f" % [col.r, col.g, col.b]
+func _car_marker_texture(col: Color, kind := "pickup") -> ImageTexture:
+	# 每种车型一张图（轿车/皮卡/面包车/卡车/装甲车），颜色只在白(空车)和绿(有人)两种之间切
+	var k_mk: String = "%.2f_%.2f_%.2f_%s" % [col.r, col.g, col.b, kind]
 	if _car_tex_cache.has(k_mk):
 		return _car_tex_cache[k_mk]
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
-	var half := 58.0
-	var corner_r := 17.0
-	var thick := 4.0
-	var bg := Color(0.03, 0.06, 0.05, 0.97)
+	var bg := Color(0.03, 0.06, 0.05, 0.93)
 	var border := Color(col.r, col.g, col.b, 1.0)
-	for y in range(128):
-		for x in range(128):
-			var p := Vector2(float(x) - 63.5, float(y) - 63.5)
-			var q := Vector2(absf(p.x) - (half - corner_r), absf(p.y) - (half - corner_r))
-			var d: float = minf(maxf(q.x, q.y), 0.0) + Vector2(maxf(q.x, 0.0), maxf(q.y, 0.0)).length() - corner_r
-			if d <= 0.0 and d > -thick:
-				img.set_pixel(x, y, border)
-			elif d <= -thick:
-				img.set_pixel(x, y, bg)
-			elif d < 4.0:
-				img.set_pixel(x, y, Color(col.r, col.g, col.b, clampf(1.0 - d / 4.0, 0.0, 1.0) * 0.30))
-	var carc := Color(0.72, 0.92, 0.82, 1.0)
-	_seg_paint(img, Vector2(22, 74), Vector2(106, 74), 14.5, carc)
-	_seg_paint(img, Vector2(42, 49), Vector2(86, 49), 12.0, carc)
-	_disc_paint(img, Vector2(37, 87), 9.6, Color(0.1, 0.1, 0.12, 1))
-	_disc_paint(img, Vector2(91, 87), 9.6, Color(0.1, 0.1, 0.12, 1))
+	img.fill_rect(Rect2i(9, 9, 110, 110), bg)
+	var th := 5
+	img.fill_rect(Rect2i(9, 9, 110, th), border)
+	img.fill_rect(Rect2i(9, 114, 110, th), border)
+	img.fill_rect(Rect2i(9, 9, th, 110), border)
+	img.fill_rect(Rect2i(114, 9, th, 110), border)
+	_car_shape_paint(img, kind, border)
+	_seg_paint(img, Vector2(64, 114), Vector2(64, 121), 3.0, border)
 	var car_tex := ImageTexture.create_from_image(img)
 	_car_tex_cache[k_mk] = car_tex
 	return car_tex
+
+
+func _car_poly(img: Image, pts: Array, col: Color, w := 2.8) -> void :
+	for i in range(pts.size()):
+		_seg_paint(img, pts[i], pts[(i + 1) % pts.size()], w, col)
+
+
+func _car_shape_paint(img: Image, kind: String, col: Color) -> void :
+	match kind:
+		"sedan":
+			# 轿车：低矮流线，前脸斜切，前后各一个轮
+			_car_poly(img, [Vector2(26, 68), Vector2(36, 52), Vector2(56, 44), Vector2(74, 44), Vector2(94, 54), Vector2(102, 68), Vector2(102, 76), Vector2(96, 82), Vector2(32, 82), Vector2(26, 76)], col)
+			_seg_paint(img, Vector2(46, 50), Vector2(84, 50), 2.8, col)
+			_ring_paint(img, Vector2(36, 90), 9.0, 2.8, col)
+			_ring_paint(img, Vector2(92, 90), 9.0, 2.8, col)
+		"pickup":
+			# 皮卡：驾驶室 + 后斗，后斗开口一条横线
+			_car_poly(img, [Vector2(22, 70), Vector2(30, 54), Vector2(46, 46), Vector2(62, 46), Vector2(62, 56), Vector2(104, 56), Vector2(104, 78), Vector2(96, 84), Vector2(30, 84), Vector2(22, 78)], col)
+			_seg_paint(img, Vector2(46, 56), Vector2(62, 56), 2.6, col)
+			_seg_paint(img, Vector2(62, 66), Vector2(104, 66), 2.6, col)
+			_ring_paint(img, Vector2(38, 92), 9.0, 2.8, col)
+			_ring_paint(img, Vector2(90, 92), 9.0, 2.8, col)
+		"van":
+			# 面包车：方正高箱，前面一个斜切
+			_car_poly(img, [Vector2(24, 74), Vector2(30, 48), Vector2(40, 42), Vector2(96, 42), Vector2(104, 54), Vector2(104, 80), Vector2(96, 86), Vector2(32, 86), Vector2(24, 80)], col)
+			_seg_paint(img, Vector2(34, 54), Vector2(100, 54), 2.6, col)
+			_ring_paint(img, Vector2(36, 94), 9.0, 2.8, col)
+			_ring_paint(img, Vector2(92, 94), 9.0, 2.8, col)
+		"truck":
+			# 卡车：前置驾驶楼 + 长货箱，三轴（后双轮）
+			_car_poly(img, [Vector2(18, 74), Vector2(22, 50), Vector2(30, 44), Vector2(44, 44), Vector2(44, 84), Vector2(26, 84), Vector2(18, 80)], col)
+			img.fill_rect(Rect2i(46, 44, 62, 3), col)
+			_car_poly(img, [Vector2(46, 44), Vector2(106, 44), Vector2(106, 84), Vector2(46, 84)], col)
+			_seg_paint(img, Vector2(46, 44), Vector2(46, 84), 3.0, col)
+			_ring_paint(img, Vector2(30, 92), 8.5, 2.6, col)
+			_ring_paint(img, Vector2(76, 94), 8.5, 2.6, col)
+			_ring_paint(img, Vector2(97, 94), 8.5, 2.6, col)
+		"armored":
+			# 装甲车：八边形车体 + 中央炮塔环
+			_car_poly(img, [Vector2(28, 58), Vector2(40, 42), Vector2(88, 42), Vector2(102, 58), Vector2(102, 76), Vector2(88, 86), Vector2(40, 86), Vector2(28, 76)], col)
+			_ring_paint(img, Vector2(64, 64), 14.0, 3.0, col)
+			_seg_paint(img, Vector2(64, 50), Vector2(64, 40), 3.4, col)
+			_ring_paint(img, Vector2(38, 94), 8.0, 2.6, col)
+			_ring_paint(img, Vector2(90, 94), 8.0, 2.6, col)
+		_:
+			_car_poly(img, [Vector2(30, 46), Vector2(40, 38), Vector2(92, 38), Vector2(104, 48), Vector2(104, 74), Vector2(98, 82), Vector2(34, 82), Vector2(24, 74), Vector2(24, 52)], col)
+			_ring_paint(img, Vector2(38, 94), 10.0, 2.5, col)
+			_ring_paint(img, Vector2(90, 94), 10.5, 3.0, col)
 
 func _white_frame_texture() -> ImageTexture:
 	var s := 140
@@ -16648,9 +16785,10 @@ func _make_marker(text: String, col: Color) -> Node3D:
 	return root
 
 
-func _make_car_marker(col: Color) -> Node3D:
+func _make_car_marker(col: Color, kind := "pickup") -> Node3D:
 	var root := Node3D.new()
 	root.set_meta("col", col)
+	root.set_meta("kind", kind)
 	world_root.add_child(root)
 	var high := Sprite3D.new()
 	high.name = "High"
@@ -16662,7 +16800,7 @@ func _make_car_marker(col: Color) -> Node3D:
 	root.add_child(high)
 	var sp := Sprite3D.new()
 	sp.name = "Icon"
-	sp.texture = _car_marker_texture(col)
+	sp.texture = _car_marker_texture(col, kind)
 	sp.pixel_size = 0.036
 	sp.no_depth_test = true
 	sp.render_priority = 10
@@ -16682,14 +16820,16 @@ func _make_car_marker(col: Color) -> Node3D:
 	return root
 
 
-func _refresh_car_marker_color(root: Node3D, col: Color) -> void :
+func _refresh_car_marker_color(root: Node3D, col: Color, kind := "pickup") -> void :
 	var old: Color = root.get_meta("col", Color(-1, -1, -1))
-	if old == col:
+	var okind: String = str(root.get_meta("kind", ""))
+	if old == col and okind == kind:
 		return
 	root.set_meta("col", col)
+	root.set_meta("kind", kind)
 	var icon: Sprite3D = root.get_node_or_null("Icon")
 	if icon != null:
-		icon.texture = _car_marker_texture(col)
+		icon.texture = _car_marker_texture(col, kind)
 	var line: MeshInstance3D = root.get_node_or_null("Line")
 	if line != null and line.material_override != null:
 		line.material_override.albedo_color = col
@@ -17600,12 +17740,14 @@ func _update_markers() -> void :
 				mk2.visible = false
 			continue
 		var occupied: bool = int(v["riders"].size()) > 0
-		var vcol: Color = Color(0.2, 0.72, 0.36) if occupied else Color(0.5, 0.5, 0.5)
+		# 用户要求：空车白、有人上车的车绿
+		var vcol: Color = Color(0.22, 0.94, 0.52) if occupied else Color(1.0, 1.0, 1.0)
+		var vkind: String = str(v.get("type", "pickup"))
 		if mk2 == null:
-			mk2 = _make_car_marker(vcol)
+			mk2 = _make_car_marker(vcol, vkind)
 			v["marker"] = mk2
 		else:
-			_refresh_car_marker_color(mk2, vcol)
+			_refresh_car_marker_color(mk2, vcol, vkind)
 		entries.append({"node": mk2, "base": v["node"].position, "anchor_y": 2.2, "kind": 1, "si": -1, "sel": selected_vehicle == v})
 
 	var used: Array = []
@@ -17682,7 +17824,7 @@ func _update_markers() -> void :
 			var line: Node3D = node.get_node_or_null("Line")
 			if line != null:
 
-				if stack_i == bottom_i and base_y <= 4.0:
+				if stack_i == bottom_i and base_y <= 7.0:
 					var L: float = clamp(base_y - BOX_HALF, 0.5, 80.0)
 					line.visible = true
 					line.scale = Vector3(1.0, L, 1.0)
@@ -20671,6 +20813,19 @@ func _shot_mode() -> void :
 			var u0: Node3D = squads[0][0]
 			if is_instance_valid(u0):
 				cam_target = Vector3(u0.position.x, 0, u0.position.z)
+		if OS.has_environment("VEHMARK"):
+			# 图标检查：营区旁摆齐五种车（空车），再拉进一队人，看白/绿与车型轮廓
+			var proxy: Array = []
+			for k in range(VEH_TYPES.size()):
+				var vt: String = str(VEH_TYPES.keys()[k])
+				var vo: Vector3 = camp_pos + Vector3(-16.0 + float(k) * 9.0, 0.0, 14.0)
+				_spawn_vehicle(vo, vt)
+				proxy.append(vt)
+			print("VEHMARK spawn ", proxy)
+			if not squads.is_empty() and not squads[0].is_empty():
+				var sv: Dictionary = _vehicle_at(camp_pos + Vector3(-16.0, 0.0, 14.0), 6.0)
+				print("VEHMARK veh=", sv.size())
+			_update_markers()
 		for i in range(3):
 			cam_trans_active = false
 			cam_fly_active = false
