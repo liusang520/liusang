@@ -48,7 +48,7 @@ const REPAIR_COST := 20
 const MAX_TOWERS := 8
 var survivor_cap := 8
 const UNIT_SPEED := 4.4
-const UNIT_HP := 34.0
+const UNIT_HP := 100.0
 const UNIT_RANGE := 15.0
 const UNIT_DMG := 4.0
 const UNIT_CD := 1.35
@@ -276,11 +276,11 @@ const CARRY_MAX := 4
 const CARGO_MAX := 32
 
 const VEH_TYPES := {
-	"sedan": {"name": "轿车", "speed": 10.5, "cargo": 16, "hp": 240.0, "fuel": 30.0, "fper": 32.0, "seats": 4, "w": 0.34, "ram": 10.0, "noise": 34.0, "col": Color(0.55, 0.62, 0.66)}, 
-	"pickup": {"name": "皮卡", "speed": 8.5, "cargo": 32, "hp": 300.0, "fuel": 35.0, "fper": 30.0, "seats": 4, "w": 0.27, "ram": 7.0, "noise": 36.0, "col": Color(0.45, 0.5, 0.42)}, 
-	"van": {"name": "面包车", "speed": 7.0, "cargo": 48, "hp": 320.0, "fuel": 40.0, "fper": 28.0, "seats": 4, "w": 0.2, "ram": 5.0, "noise": 38.0, "col": Color(0.6, 0.55, 0.45)}, 
-	"truck": {"name": "卡车", "speed": 5.5, "cargo": 64, "hp": 450.0, "fuel": 55.0, "fper": 22.0, "seats": 4, "w": 0.13, "ram": 3.0, "noise": 42.0, "col": Color(0.5, 0.42, 0.35)}, 
-	"armored": {"name": "装甲车", "speed": 7.5, "cargo": 24, "hp": 700.0, "fuel": 45.0, "fper": 26.0, "seats": 4, "w": 0.06, "ram": 0.8, "noise": 30.0, "col": Color(0.3, 0.36, 0.28)}, 
+	"sedan": {"name": "轿车", "speed": 10.5, "cargo": 16, "hp": 480.0, "fuel": 30.0, "fper": 32.0, "seats": 4, "w": 0.34, "ram": 10.0, "noise": 34.0, "col": Color(0.55, 0.62, 0.66)}, 
+	"pickup": {"name": "皮卡", "speed": 8.5, "cargo": 32, "hp": 600.0, "fuel": 35.0, "fper": 30.0, "seats": 4, "w": 0.27, "ram": 7.0, "noise": 36.0, "col": Color(0.45, 0.5, 0.42)}, 
+	"van": {"name": "面包车", "speed": 7.0, "cargo": 48, "hp": 640.0, "fuel": 40.0, "fper": 28.0, "seats": 4, "w": 0.2, "ram": 5.0, "noise": 38.0, "col": Color(0.6, 0.55, 0.45)}, 
+	"truck": {"name": "卡车", "speed": 5.5, "cargo": 64, "hp": 900.0, "fuel": 55.0, "fper": 22.0, "seats": 4, "w": 0.13, "ram": 3.0, "noise": 42.0, "col": Color(0.5, 0.42, 0.35)}, 
+	"armored": {"name": "装甲车", "speed": 7.5, "cargo": 24, "hp": 1400.0, "fuel": 45.0, "fper": 26.0, "seats": 4, "w": 0.06, "ram": 0.8, "noise": 30.0, "col": Color(0.3, 0.36, 0.28)}, 
 }
 
 var squad_missions: Array = [{}, {}, {}, {}, {}]
@@ -4208,8 +4208,8 @@ func _gen_city_osm(json_path: String) -> void :
 			"busy": false, 
 			"cd": 0.0, 
 			"demo": 0.0,
-			"hp": 62.0 + rad * 26.0,
-			"hp_max": 62.0 + rad * 26.0,
+			"hp": _bld_hp_for(rad),
+			"hp_max": _bld_hp_for(rad),
 			"breached": false, 
 			"role": "", 
 			"squad_in": 0, 
@@ -4761,7 +4761,7 @@ func _gen_city() -> void :
 					"busy": false, 
 					"cd": 0.0, 
 					"demo": 0.0,
-					"hp": 62.0 + rad * 26.0,
+					"hp": _bld_hp_for(rad),
 					"hp_max": 62.0 + rad * 26.0,
 					"breached": false, 
 					"role": "", 
@@ -6051,7 +6051,7 @@ func _place_real_building(parent: Node3D, wp: Vector2, path: String, foot: float
 		"busy": false, 
 		"cd": 0.0, 
 		"demo": 0.0,
-		"hp": 62.0 + brad * 26.0,
+		"hp": _bld_hp_for(brad),
 		"hp_max": 62.0 + brad * 26.0,
 		"breached": false, 
 		"role": "", 
@@ -7865,6 +7865,12 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.43", "items": [
+		"物资搜索照《无感染区》重做：楼里到底有多少、是什么，不再一打开面板就全摆出来。得有工人（或派小队）进去搜，搜寻进度条一格一格推进，搜到多少才露出多少，没搜到的格子显示问号", 
+		"容量由建筑占地决定（面积越大越能装，30~130），种类由建筑类型决定（住宅偏食物木料、商业偏药品、工业偏废料弹药、学校机关偏研究），越点越像 IFZ 那种「资源/容量 130/130 + 五种资源芯片」的读法", 
+		"搬运只搬已搜到的部分：工人一次只拿搜出来的那点，楼里剩下的按种类记账，面板格子会跟着减少，不会再出现「没搜就搬空」", 
+		"搜寻进度写进存档：关游戏再回来，搜了一半的楼不会重置成没搜过", 
+	]}, 
 	{"v": "8.42", "items": [
 		"修上一版牌子下面的连杆根本没画出来：代码里用了 MeshInstance3D 没有的 translation 属性、还给网格塞了 render_priority，两个运行时错误直接把这段吞了；现在改用 position，并按卡片真实半高算长度", 
 		"连杆加了一条黑色描边杆：白框白车的杆子是白的，压在雪地上等于看不见，描边后任何背景都看得清", 
@@ -10838,8 +10844,9 @@ func _repair_bld() -> void :
 	if not bool(b.get("breached", false)) and dmg < 2.0:
 		_toast("门窗完好，不用修")
 		return
-	var cost_w: int = int(ceil(dmg * 0.10)) + 4
-	var cost_s: int = int(ceil(dmg * 0.16)) + 6
+	# 耐久整体抬到三位数后，修补单价同步下调，别修一次就掏空家底
+	var cost_w: int = int(ceil(dmg * 0.012)) + 3
+	var cost_s: int = int(ceil(dmg * 0.02)) + 5
 	if wood < cost_w or scrap < cost_s:
 		_toast("修门窗要 %d 木料 %d 废料" % [cost_w, cost_s])
 		return
@@ -11007,7 +11014,7 @@ func _destroy_tower(t: Dictionary) -> void :
 	box(rn, Vector3(2.6, 0.7, 2.6), Vector3(0, 0.35, 0), Color(0.4, 0.4, 0.42), 0.2)
 	box(rn, Vector3(1.6, 0.9, 0.8), Vector3(0.5, 0.9, 0.3), Color(0.34, 0.34, 0.36), 0.3)
 	box(rn, Vector3(0.8, 0.5, 1.4), Vector3(-0.7, 0.6, -0.4), Color(0.3, 0.3, 0.32), 0.2)
-	structures.append({"node": rn, "type": "tower_ruin", "hp": 260.0, "max": 260.0, "workers": 0, "crew": crew, "weapon": wpn, "wkey": wkey0, "built": 1.0})
+	structures.append({"node": rn, "type": "tower_ruin", "hp": 1200.0, "max": 1200.0, "workers": 0, "crew": crew, "weapon": wpn, "wkey": wkey0, "built": 1.0})
 	_toast("哨塔被啃倒，%d 名守卫还在废墟里，可原地重建" % crew)
 
 
@@ -11738,16 +11745,26 @@ func _bld_outside_point(b: Dictionary, from_pos: Vector3) -> Vector3:
 	d = d.normalized()
 	return Vector3(bp.x + d.x * rad, 0.0, bp.z + d.y * rad)
 
+func _bld_taken_total(b: Dictionary) -> int :
+	var tk: Dictionary = b.get("taken", {})
+	var n := 0
+	for k in tk:
+		n += int(tk[k])
+	return n
+
+
 func _bld_panel_sig() -> String:
 	if focus_bld.is_empty():
 		return ""
-	return "%s|%.0f|%d|%s|%.0f|%s|%d|%s|%d|%.0f|%.0f" % [
+	return "%s|%.0f|%d|%s|%.0f|%s|%d|%s|%d|%.0f|%.0f|%d|%d" % [
 		str(focus_bld.get("id", -1)), float(focus_bld.get("stock", 0.0)),
 		int(focus_bld.get("workers", 0)), str(focus_bld.get("role", "")),
 		float(focus_bld.get("demo", 0.0)), str(bool(focus_bld.get("breached", false))),
 		int(focus_bld.get("squad_in", 0)), str(bld_ro),
 		int(focus_bld.get("prio", 1)), float(focus_bld.get("rad", 5.0)),
-		float(focus_bld.get("h", 10.0))]
+		float(focus_bld.get("h", 10.0)),
+		int(round(float(focus_bld.get("search", 0.0)) * 100.0)),
+		int(_bld_taken_total(focus_bld))]
 
 
 func _refresh_bld_panel(force := false) -> void :
@@ -11774,7 +11791,8 @@ func _refresh_bld_panel(force := false) -> void :
 	elif stock <= 0.0:
 		bld_title.text = "已废弃"
 	else:
-		bld_title.text = "可搜刮建筑"
+		var sp0: float = float(focus_bld.get("search", 0.0))
+		bld_title.text = "未搜完 · %d%%" % int(sp0 * 100.0) if sp0 < 1.0 else "已搜空"
 	if bld_ro:
 		bld_title.text = "对方 · " + bld_title.text
 		bld_title.add_theme_color_override("font_color", Color(0.72, 0.73, 0.75))
@@ -11800,12 +11818,20 @@ func _refresh_bld_panel(force := false) -> void :
 
 	bld_thumb.texture = _bld_thumbnail(focus_bld)
 
+	var sp: float = float(focus_bld.get("search", 0.0))
+	var built_role := str(focus_bld.get("role", "")) != ""
 	if demo > 0.0:
 		bld_bar.value = clamp(demo * 100.0, 0.0, 100.0)
+		bld_capacity.text = "拆除中 %d%%" % int(demo * 100.0)
+	elif built_role:
+		bld_bar.value = clamp(100.0 * stock / max(1.0, sm), 0.0, 100.0) if sm > 0.0 else 0.0
+		bld_capacity.text = "%d / %d" % [int(stock), int(sm)]
 	else:
-		bld_bar.value = clamp(100.0 * stock / max(1.0, sm), 0.0, 100.0)
-
-	bld_capacity.text = "%d / %d" % [int(stock), int(sm)]
+		# 没搜完的楼：条走的是"搜寻进度"，数字只报已经搜出来的那部分
+		bld_bar.value = clamp(sp * 100.0, 0.0, 100.0)
+		var revealed: int = int(floor(sm * sp))
+		bld_capacity.text = "%d / %d" % [revealed, int(sm)]
+		bld_bar.tooltip_text = "搜寻进度 %d%%" % int(sp * 100.0)
 	var crew: Array = _bld_crew(focus_bld)
 	if crew.is_empty():
 		bld_prof_lbl.text = "在岗：无 · 点「派驻」派无业游民"
@@ -11823,15 +11849,19 @@ func _refresh_bld_panel(force := false) -> void :
 		total_w += float(loot[k])
 	var name_map := {"food": "食物", "wood": "木料", "scrap": "废料", "ammo": "弹药", "med": "药品", "tech": "研究"}
 	var color_map := {"food": RES_COLORS[3], "wood": RES_COLORS[2], "scrap": RES_COLORS[1], "ammo": RES_COLORS[4], "med": RES_COLORS[6], "tech": RES_COLORS[7]}
+	var taken_d: Dictionary = focus_bld.get("taken", {})
 	for k in LOOT_KEYS:
 		if not loot.has(k):
 			continue
 		var share: float = float(loot[k]) / max(1.0, total_w)
-		var amount: int = int(round(stock * share))
+		# 只显示"已经搜出来、还留在楼里"的量；没搜到的先不告诉你是什么
+		var found: int = int(round(sm * share * sp))
+		var amount: int = max(0, found - int(taken_d.get(k, 0)))
+		var undiscovered: bool = not built_role and sp < 1.0 and found <= 0
 		var slot := PanelContainer.new()
 		var ssb := StyleBoxFlat.new()
-		ssb.bg_color = Color(0.12, 0.15, 0.17, 0.95)
-		ssb.border_color = Color(0.3, 0.5, 0.45, 0.7)
+		ssb.bg_color = Color(0.12, 0.15, 0.17, 0.95) if not undiscovered else Color(0.1, 0.11, 0.12, 0.9)
+		ssb.border_color = (Color(0.3, 0.5, 0.45, 0.7) if not undiscovered else Color(0.26, 0.28, 0.29, 0.75))
 		ssb.set_border_width_all(1)
 		ssb.set_corner_radius_all(4)
 		ssb.content_margin_left = 5
@@ -11842,13 +11872,19 @@ func _refresh_bld_panel(force := false) -> void :
 		var shbox := HBoxContainer.new()
 		shbox.add_theme_constant_override("separation", 3)
 		var stype := Label.new()
-		stype.text = str(name_map[k])
+		stype.text = str(name_map[k]) if not undiscovered else "？"
 		stype.add_theme_font_size_override("font_size", 14)
-		stype.add_theme_color_override("font_color", color_map[k])
+		stype.add_theme_color_override("font_color", color_map[k] if not undiscovered else Color(0.45, 0.47, 0.46))
 		shbox.add_child(stype)
+		if undiscovered:
+			# 没搜到的东西不报名字也不报数，就一个灰问号占位（不要出现「？ ？」两个）
+			slot.add_child(shbox)
+			bld_grid.add_child(slot)
+			continue
 		var slbl := Label.new()
 		slbl.text = str(amount)
 		slbl.add_theme_font_size_override("font_size", 14)
+		slbl.add_theme_color_override("font_color", Color(0.9, 0.92, 0.9))
 		shbox.add_child(slbl)
 		slot.add_child(shbox)
 		bld_grid.add_child(slot)
@@ -12348,7 +12384,7 @@ func _save_game(bg: bool = false) -> void :
 		st_list.append([str(st["type"]), st["node"].position.x, st["node"].position.z, st["node"].rotation.y])
 	for t in towers:
 		# 只存坐标会把"守卫人数 + 选的枪 + 血量"全丢掉，读档后塔没人直接不开火（v8.36 的坑）
-		tw.append([t["node"].position.x, t["node"].position.z, int(t.get("crew", 0)), _tower_wkey(t), float(t.get("hp", 900.0))])
+		tw.append([t["node"].position.x, t["node"].position.z, int(t.get("crew", 0)), _tower_wkey(t), float(t.get("hp", 5000.0))])
 
 	var unit_list: Array = []
 	for u in survivors:
@@ -12392,6 +12428,7 @@ func _save_game(bg: bool = false) -> void :
 			int(bb.get("prio", 1)), 
 			str(bb.get("kind", "scrap")), 
 			float(bb.get("cd", 0.0)), 
+			float(bb.get("search", 0.0)), 
 		])
 	var d := {
 		"city": current_city_file, 
@@ -12497,6 +12534,8 @@ func _load_game() -> bool:
 		tb2["prio"] = int(rec[5])
 		tb2["kind"] = str(rec[6])
 		tb2["cd"] = float(rec[7])
+		# 旧存档没有第 9 项：按"已搜完"处理，别让老档一进去全成了没搜过的楼
+		tb2["search"] = float(rec[8]) if rec.size() > 8 else 1.0
 		if str(rec[3]) != "":
 			_mark_role(tb2)
 
@@ -13584,7 +13623,7 @@ func _bbreach(b: Dictionary) -> void :
 			continue
 		if u.get_meta("bld", {}) == b:
 			hurt += 1
-			u.set_meta("hp", max(1.0, float(u.get_meta("hp", UNIT_HP)) - 7.0))
+			u.set_meta("hp", max(1.0, float(u.get_meta("hp", UNIT_HP)) - 18.0))
 			_set_injured(u, true)
 			_set_inside(u, false)
 			_release_to_idle(u)
@@ -13601,24 +13640,30 @@ func _bbreach(b: Dictionary) -> void :
 		_refresh_bld_panel()
 
 
+# 楼的结构耐久：按占地推，和墙/塔同一量纲（《无感染区》里一栋楼约 1000）
+func _bld_hp_for(rad: float) -> float :
+	var footprint: float = pow(rad * 2.0, 2.0)
+	return clampf(560.0 + footprint * 1.6, 700.0, 3600.0)
+
+
 func _spawn_zombie(pos: Vector3, kind := "walker") -> void :
-	var base_hp: float = 12.0 + day * 3.2
+	var base_hp: float = 70.0 + day * 14.0
 	var sp: float = 1.9 + min(1.7, day * 0.12)
 	var h := 2.0
 	var hp := base_hp
-	var dmg := 2.5
+	var dmg := 7.0
 	var model := "res://models/zombies/zombie_walker.glb"
 	if kind == "runner":
 		model = "res://models/zombies/zombie_runner.glb"
-		hp = base_hp * 0.65
+		hp = base_hp * 0.7
 		sp *= 1.55
-		dmg = 2.0
+		dmg = 5.5
 		h = 1.95
 	elif kind == "brute":
 		model = "res://models/zombies/zombie_brute.glb"
-		hp = base_hp * 2.8
+		hp = base_hp * 3.0
 		sp *= 0.68
-		dmg = 6.0
+		dmg = 18.0
 		h = 3.1
 	var n := Node3D.new()
 	n.position = pos
@@ -13707,7 +13752,9 @@ func _process(delta: float) -> void :
 	_nav_used_us = 0
 	_frame_i += 1
 	var dt: float = minf(delta, 0.075) * time_scale
-	dt = minf(dt, 0.16)
+	# 注意：这里必须跟着倍速走。原来硬写 0.16，3× 时一帧只跑到 2.1×，
+	# 时间、战斗、搜刮会一起"偷偷变慢"，看起来像 3× 不生效
+	dt = minf(dt, 0.075 * maxf(1.0, time_scale))
 	if ghost != null and is_instance_valid(ghost) and ghost.visible:
 		var gmat: StandardMaterial3D = ghost.material_override
 		var ba: float = float(ghost.get_meta("base_a", 0.45))
@@ -13971,7 +14018,7 @@ func _zombies_tick(delta: float) -> void :
 			if aim_remote_camp:
 				_lan_zcamp_acc += float(z["dmg"]) * delta
 			else:
-				camp_hp -= float(z["dmg"]) * delta
+				camp_hp -= float(z["dmg"]) * 0.16 * delta
 			z["atk"] += delta
 			if z["atk"] > 1.2:
 				z["atk"] = 0.0
@@ -14637,11 +14684,11 @@ const PROF_KEYS := ["scav", "eng", "med", "guard", "cook"]
 
 # ===== 武器系统（对标《无感染区》：枪有类型/伤害/射速/射程，打一发吃一发弹药）=====
 const WEAPONS := {
-	"pistol": {"n": "手枪", "dmg": 4.5, "cd": 0.55, "rng": 20.0, "ammo": 1, "tech": 0, "scrap": 0, "ammo_cost": 0, "d": "单发 · 省弹，谁都能用"},
-	"rifle": {"n": "步枪", "dmg": 8.5, "cd": 0.38, "rng": 30.0, "ammo": 1, "tech": 0, "scrap": 4, "ammo_cost": 6, "d": "连发 · 射程和威力都够用"},
-	"smg": {"n": "冲锋枪", "dmg": 5.5, "cd": 0.16, "rng": 18.0, "ammo": 1, "tech": 5, "scrap": 8, "ammo_cost": 10, "d": "扫射 · 近距离压尸潮最快"},
-	"shotgun": {"n": "霰弹枪", "dmg": 15.0, "cd": 0.95, "rng": 13.0, "ammo": 2, "tech": 10, "scrap": 10, "ammo_cost": 8, "d": "近距爆发 · 一发两弹药"},
-	"sniper": {"n": "狙击枪", "dmg": 27.0, "cd": 1.50, "rng": 58.0, "ammo": 1, "tech": 20, "scrap": 14, "ammo_cost": 12, "d": "远程点杀 · 专挑血厚的"},
+	"pistol": {"n": "手枪", "dmg": 22.0, "cd": 0.85, "rng": 20.0, "ammo": 1, "tech": 0, "scrap": 0, "ammo_cost": 0, "d": "单发 · 省弹，谁都能用"},
+	"rifle": {"n": "步枪", "dmg": 45.0, "cd": 0.50, "rng": 30.0, "ammo": 1, "tech": 0, "scrap": 4, "ammo_cost": 6, "d": "连发 · 射程和威力都够用"},
+	"smg": {"n": "冲锋枪", "dmg": 18.0, "cd": 0.20, "rng": 18.0, "ammo": 1, "tech": 5, "scrap": 8, "ammo_cost": 10, "d": "扫射 · 近距离压尸潮最快"},
+	"shotgun": {"n": "霰弹枪", "dmg": 85.0, "cd": 1.25, "rng": 13.0, "ammo": 2, "tech": 10, "scrap": 10, "ammo_cost": 8, "d": "近距爆发 · 一发两弹药"},
+	"sniper": {"n": "狙击枪", "dmg": 150.0, "cd": 2.20, "rng": 58.0, "ammo": 1, "tech": 20, "scrap": 14, "ammo_cost": 12, "d": "远程点杀 · 专挑血厚的"},
 }
 const WEAPON_ORDER := ["pistol", "rifle", "smg", "shotgun", "sniper"]
 
@@ -14981,15 +15028,27 @@ func _scav_tick(dt: float) -> void :
 		var rw: int = workers.size()
 		if rw != int(b["workers"]):
 			b["workers"] = rw
-		if rw <= 0 or float(b["stock"]) <= 0.0:
+		if rw <= 0:
 			continue
 		var mult: float = 0.8 if int(b["prio"]) == 0 else (1.0 if int(b["prio"]) == 1 else 1.5)
+		# 《无感染区》那套：楼里的东西不是一打开全都摆在你面前，得有人进去"搜"。
+		# 搜一格露一格：进度到多少，最多就搬走同等比例的物资。
+		var sp: float = float(b.get("search", 0.0))
+		if float(b["stock"]) > 0.0 and sp < 1.0:
+			sp = minf(1.0, sp + 0.011 * mult * float(rw) * dt)
+			b["search"] = sp
+		var cap_n: float = float(b.get("stock_max", 0.0))
+		var revealed: int = int(floor(cap_n * sp))
+		var carried: int = int(round(cap_n - float(b["stock"])))
+		var avail: int = revealed - carried
+		if avail <= 0:
+			continue
 		var per_rate: float = 0.7 * mult
 		for u in workers:
 			if int(u.get_meta("carry_n", 0)) >= CARRY_MAX:
 				continue
 			var acc: float = float(u.get_meta("loot_acc", 0.0)) + per_rate * dt
-			while acc >= 1.0 and float(b["stock"]) > 0.0 and int(u.get_meta("carry_n", 0)) < CARRY_MAX:
+			while acc >= 1.0 and avail > 0 and int(u.get_meta("carry_n", 0)) < CARRY_MAX:
 				acc -= 1.0
 				var kind: String = str(u.get_meta("carry_kind", ""))
 				if kind == "":
@@ -14997,6 +15056,10 @@ func _scav_tick(dt: float) -> void :
 					u.set_meta("carry_kind", kind)
 				u.set_meta("carry_n", int(u.get_meta("carry_n", 0)) + 1)
 				b["stock"] = float(b["stock"]) - 1.0
+				var tk: Dictionary = b.get("taken", {})
+				tk[kind] = int(tk.get(kind, 0)) + 1
+				b["taken"] = tk
+				avail -= 1
 			u.set_meta("loot_acc", acc)
 		var all_full := true
 		for u in workers:
@@ -15241,7 +15304,7 @@ func _survivors_tick(delta: float, raw: float) -> void :
 					# 没子弹贴身就抡枪托
 					var tgt2 := _nearest_zombie(s.position, 2.6)
 					if not tgt2.is_empty():
-						tgt2["hp"] -= 1.5 * _unit_eff(s)
+						tgt2["hp"] -= 12.0 * _unit_eff(s)
 						cd = 0.9
 		s.set_meta("cd", cd)
 	for s in lost:
@@ -16443,7 +16506,7 @@ func _dogs_tick(dt: float) -> void :
 			if Vector2(aim.x - dn.position.x, aim.z - dn.position.z).length() < 1.3:
 				if dg["cd"] <= 0.0:
 					dg["cd"] = 0.8
-					zt["hp"] -= 4.0
+					zt["hp"] -= 35.0
 			else:
 				var dir2 := Vector3(aim.x - dn.position.x, 0, aim.z - dn.position.z).normalized()
 				dn.position = dn.position + dir2 * 5.0 * dt
@@ -20276,7 +20339,7 @@ func _build_tower_at(x: float, z: float) -> void :
 	var sand := spawn_model(n, "res://models/props/box-large.glb", 1.0, rng.randf() * TAU)
 	if sand != null:
 		sand.position = Vector3(1.4, 0, 1.2)
-	towers.append({"node": n, "h": 8.6, "range": 24.0, "dmg": 5.0, "cd": 0.0, "hp": 900.0, "max": 900.0, "crew": 0, "weapon": 0, "type": "tower", "built": 0.0, "bt": float(BUILD_DEFS["tower"]["time"])})
+	towers.append({"node": n, "h": 8.6, "range": 24.0, "dmg": 22.0, "cd": 0.0, "hp": 5000.0, "max": 5000.0, "crew": 0, "weapon": 0, "type": "tower", "built": 0.0, "bt": float(BUILD_DEFS["tower"]["time"])})
 	_mark_site(towers.back())
 
 func _recruit() -> void :
@@ -20943,6 +21006,22 @@ func _shot_mode() -> void :
 			var u0: Node3D = squads[0][0]
 			if is_instance_valid(u0):
 				cam_target = Vector3(u0.position.x, 0, u0.position.z)
+		if OS.has_environment("BPANEL"):
+			# 面板检查：挑一栋最近的还没搜完的楼，把搜寻进度摆到指定值再打开面板
+			var tgt_b: Dictionary = {}
+			var bd_b := 99999.0
+			for bb in buildings:
+				if float(bb.get("stock", 0.0)) <= 0.0 or str(bb.get("role", "")) != "":
+					continue
+				var dd_b: float = Vector2(bb["pos"].x - camp_pos.x, bb["pos"].z - camp_pos.z).length()
+				if dd_b < bd_b:
+					bd_b = dd_b
+					tgt_b = bb
+			if not tgt_b.is_empty():
+				tgt_b["search"] = float(OS.get_environment("BPANEL"))
+				tgt_b["taken"] = {"food": 7, "scrap": 3}
+				_open_bld(tgt_b)
+				print("BPANEL open id=", int(tgt_b.get("id", -1)), " stock=", int(float(tgt_b["stock"])), " max=", int(float(tgt_b["stock_max"])), " sp=", float(tgt_b["search"]))
 		if OS.has_environment("VEHMARK"):
 			# 图标检查：营区旁摆齐五种车（空车），再拉进一队人，看白/绿与车型轮廓
 			# 测试用：把前几个人编进 A 队，让牌子/连杆真的画出来
