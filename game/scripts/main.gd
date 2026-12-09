@@ -7865,6 +7865,11 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.41", "items": [
+		"标识照《无感染区》重做：近黑战术卡 + 亮色描边 + 实心剪影（小人/车都是实心块，不是线稿），牌子顶上排一行小方块表示这个队几个人，一眼数人", 
+		"汽车图案按车型区分，而且是侧面剪影：轿车（低趴带舱）、皮卡（驾驶室+货斗）、面包车（高箱）、卡车（驾驶楼+长货箱+三轴）、装甲车（船形车体+炮塔+炮管）；空车白框白车，有人上车绿框绿车", 
+		"修牌子连杆断开：牌子浮在单位上方时只在贴近地面才画杆，中间空一截；现在杆子从牌子下沿一直连到地面单位，按缩放补粗，远看也连得住", 
+	]}, 
 	{"v": "8.40", "items": [
 		"流畅度：建筑空间哈希改成按「占地圆覆盖的所有格」注册（原来每帧每只丧尸都要多扫一大片格子），避障从 3 遍降到 2 遍，贴楼前先用外接方框廉价否决，不规则楼的多边形逐边循环只在真的压上去时才跑；丧尸逻辑单帧耗时从 9~14ms 掉到 1~3ms", 
 		"流畅度：点击拾取不再对全城 3600 多栋楼逐个做多边形射线求交（以前点一下建筑要几十毫秒、像点了没反应），改成先沿视线走廊查网格再对附近十几栋精算", 
@@ -16488,6 +16493,52 @@ func _disc_paint(img: Image, c: Vector2, r: float, col: Color) -> void :
 			if Vector2(px, py).distance_to(c) <= r:
 				img.set_pixel(px, py, col)
 
+func _poly_fill(img: Image, pts: Array, col: Color) -> void :
+	# 实心多边形（IFZ 那种"实心剪影"图标，不是线稿）
+	var n: int = pts.size()
+	var ymin: float = 999.0
+	var ymax: float = -999.0
+	for p0 in pts:
+		var q0: Vector2 = p0
+		ymin = minf(ymin, q0.y)
+		ymax = maxf(ymax, q0.y)
+	for y in range(int(floor(ymin)), int(ceil(ymax)) + 1):
+		if y < 0 or y > 127:
+			continue
+		var xs: Array = []
+		for i in range(n):
+			var a: Vector2 = pts[i]
+			var b: Vector2 = pts[(i + 1) % n]
+			if (a.y <= float(y) and b.y > float(y)) or (b.y <= float(y) and a.y > float(y)):
+				var t: float = (float(y) - a.y) / (b.y - a.y)
+				xs.append(a.x + (b.x - a.x) * t)
+		xs.sort()
+		var i2: int = 0
+		while i2 + 1 < xs.size():
+			var xa: int = int(ceil(float(xs[i2])))
+			var xb: int = int(floor(float(xs[i2 + 1])))
+			for px in range(maxi(0, xa), mini(127, xb) + 1):
+				img.set_pixel(px, y, col)
+			i2 += 2
+
+
+func _pips_paint(img: Image, cnt: int, y0: int, col: Color) -> void :
+	# IFZ 牌子上方那排小方块（一个小队几个人就几个），一眼能看出人数
+	var n: int = clampi(cnt, 0, 7)
+	if n <= 0:
+		return
+	var sz: int = 6
+	var gap: int = 3
+	var total: int = n * sz + (n - 1) * gap
+	var x0: int = 64 - total / 2
+	for k in range(n):
+		var px: int = x0 + k * (sz + gap)
+		for yy in range(y0, y0 + sz):
+			for xx in range(px, px + sz):
+				if xx >= 0 and xx < 128 and yy >= 0 and yy < 128:
+					img.set_pixel(xx, yy, col)
+
+
 func _ring_paint(img: Image, c: Vector2, r: float, w: float, col: Color) -> void :
 	# 空心圆（标识里的"头"用这个，实心圆会像一坨墨点）
 	var r0: float = maxf(0.0, r - w)
@@ -16616,106 +16667,104 @@ func _mark_type_icon(bn: Node3D, key: String, extra_top := 0.0) -> void :
 	bn.add_child(spr)
 
 
-func _marker_texture(col: Color) -> ImageTexture:
-	# 同色卡片纹理只做一次；以前每选一栋楼就重画一张 128x128
-	var k_mk: String = "%.2f_%.2f_%.2f" % [col.r, col.g, col.b]
+func _marker_texture(col: Color, pips := 0) -> ImageTexture:
+	var k_mk: String = "%.2f_%.2f_%.2f_%d" % [col.r, col.g, col.b, pips]
 	if _mark_tex_cache.has(k_mk):
 		return _mark_tex_cache[k_mk]
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 
-	# 方角战术牌（用户示意：直角方框 + 里面一个线条小人），不是圆角卡片
-	var bg := Color(0.03, 0.06, 0.05, 0.93)
+	# 《无感染区》那种牌子：近黑卡片 + 一圈亮色描边 + 实心小人剪影，顶上排一行人数小方块
+	var card := Rect2i(16, 18, 96, 96)
+	var bg := Color(0.045, 0.06, 0.055, 0.96)
+	img.fill_rect(card, bg)
+	var th := 4
 	var border := Color(col.r, col.g, col.b, 1.0)
-	img.fill_rect(Rect2i(9, 9, 110, 110), bg)
-	var th := 5
-	img.fill_rect(Rect2i(9, 9, 110, th), border)
-	img.fill_rect(Rect2i(9, 114, 110, th), border)
-	img.fill_rect(Rect2i(9, 9, th, 110), border)
-	img.fill_rect(Rect2i(114, 9, th, 110), border)
+	img.fill_rect(Rect2i(card.position.x, card.position.y, card.size.x, th), border)
+	img.fill_rect(Rect2i(card.position.x, card.position.y + card.size.y - th, card.size.x, th), border)
+	img.fill_rect(Rect2i(card.position.x, card.position.y, th, card.size.y), border)
+	img.fill_rect(Rect2i(card.position.x + card.size.x - th, card.position.y, th, card.size.y), border)
+	_pips_paint(img, pips, 8, Color(0.92, 0.97, 0.94, 1.0))
 
-	var fig := Color(minf(1.0, col.r + 0.12), minf(1.0, col.g + 0.28), minf(1.0, col.b + 0.16), 1.0)
-	_ring_paint(img, Vector2(64, 36), 13.5, 3.4, fig)
-	_seg_paint(img, Vector2(64, 50), Vector2(63, 84), 3.6, fig)
-	_seg_paint(img, Vector2(64, 58), Vector2(43, 72), 3.2, fig)
-	_seg_paint(img, Vector2(64, 58), Vector2(85, 66), 3.2, fig)
-	_seg_paint(img, Vector2(63, 84), Vector2(49, 112), 3.6, fig)
-	_seg_paint(img, Vector2(63, 84), Vector2(79, 110), 3.6, fig)
-	# 牌底那根"杆"的接头（示意图里牌子下面有一条竖线接到地面）
-	_seg_paint(img, Vector2(64, 114), Vector2(64, 121), 3.0, border)
+	# 实心小人（头是实心圆，四肢是粗线段，远看就是一块结实的剪影）
+	var fig: Color = Color(minf(1.0, 0.62 + col.r * 0.25), minf(1.0, 0.94 + col.g * 0.06), minf(1.0, 0.80 + col.b * 0.15), 1.0)
+	_disc_paint(img, Vector2(64, 52), 12.0, fig)
+	_seg_paint(img, Vector2(64, 63), Vector2(63, 88), 9.0, fig)
+	_seg_paint(img, Vector2(64, 68), Vector2(45, 80), 6.5, fig)
+	_seg_paint(img, Vector2(64, 68), Vector2(84, 78), 6.5, fig)
+	_seg_paint(img, Vector2(63, 88), Vector2(52, 110), 7.5, fig)
+	_seg_paint(img, Vector2(63, 88), Vector2(78, 108), 7.5, fig)
 	var mk_tex := ImageTexture.create_from_image(img)
 	_mark_tex_cache[k_mk] = mk_tex
 	return mk_tex
 
 
-func _car_marker_texture(col: Color, kind := "pickup") -> ImageTexture:
-	# 每种车型一张图（轿车/皮卡/面包车/卡车/装甲车），颜色只在白(空车)和绿(有人)两种之间切
-	var k_mk: String = "%.2f_%.2f_%.2f_%s" % [col.r, col.g, col.b, kind]
+func _car_marker_texture(col: Color, kind := "pickup", pips := 0) -> ImageTexture:
+	var k_mk: String = "%.2f_%.2f_%.2f_%s_%d" % [col.r, col.g, col.b, kind, pips]
 	if _car_tex_cache.has(k_mk):
 		return _car_tex_cache[k_mk]
 	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
-	var bg := Color(0.03, 0.06, 0.05, 0.93)
+	# 横牌（车是横着的，牌子也跟着横）
+	var card := Rect2i(6, 22, 116, 84)
+	var bg := Color(0.045, 0.06, 0.055, 0.96)
+	img.fill_rect(card, bg)
+	var th := 4
 	var border := Color(col.r, col.g, col.b, 1.0)
-	img.fill_rect(Rect2i(9, 9, 110, 110), bg)
-	var th := 5
-	img.fill_rect(Rect2i(9, 9, 110, th), border)
-	img.fill_rect(Rect2i(9, 114, 110, th), border)
-	img.fill_rect(Rect2i(9, 9, th, 110), border)
-	img.fill_rect(Rect2i(114, 9, th, 110), border)
-	_car_shape_paint(img, kind, border)
-	_seg_paint(img, Vector2(64, 114), Vector2(64, 121), 3.0, border)
+	img.fill_rect(Rect2i(card.position.x, card.position.y, card.size.x, th), border)
+	img.fill_rect(Rect2i(card.position.x, card.position.y + card.size.y - th, card.size.x, th), border)
+	img.fill_rect(Rect2i(card.position.x, card.position.y, th, card.size.y), border)
+	img.fill_rect(Rect2i(card.position.x + card.size.x - th, card.position.y, th, card.size.y), border)
+	_pips_paint(img, pips, 10, Color(0.92, 0.97, 0.94, 1.0))
+	_car_shape_paint(img, kind, border, bg)
 	var car_tex := ImageTexture.create_from_image(img)
 	_car_tex_cache[k_mk] = car_tex
 	return car_tex
 
 
-func _car_poly(img: Image, pts: Array, col: Color, w := 2.8) -> void :
-	for i in range(pts.size()):
-		_seg_paint(img, pts[i], pts[(i + 1) % pts.size()], w, col)
-
-
-func _car_shape_paint(img: Image, kind: String, col: Color) -> void :
+func _car_shape_paint(img: Image, kind: String, col: Color, bg: Color) -> void :
+	# 《无感染区》里车是"侧面剪影"：车身一块实心色 + 深色车窗 + 两个实心轮子，
+	# 这样不管牌子多小，一眼都能看出是车、是哪种车
 	match kind:
 		"sedan":
-			# 轿车：低矮流线，前脸斜切，前后各一个轮
-			_car_poly(img, [Vector2(26, 68), Vector2(36, 52), Vector2(56, 44), Vector2(74, 44), Vector2(94, 54), Vector2(102, 68), Vector2(102, 76), Vector2(96, 82), Vector2(32, 82), Vector2(26, 76)], col)
-			_seg_paint(img, Vector2(46, 50), Vector2(84, 50), 2.8, col)
-			_ring_paint(img, Vector2(36, 90), 9.0, 2.8, col)
-			_ring_paint(img, Vector2(92, 90), 9.0, 2.8, col)
+			_poly_fill(img, [Vector2(18, 86), Vector2(20, 76), Vector2(32, 74), Vector2(44, 62), Vector2(76, 60), Vector2(90, 70), Vector2(106, 74), Vector2(110, 80), Vector2(110, 86)], col)
+			img.fill_rect(Rect2i(48, 66, 32, 7), bg)
+			_disc_paint(img, Vector2(40, 86), 8.0, col)
+			_disc_paint(img, Vector2(94, 86), 8.0, col)
 		"pickup":
-			# 皮卡：驾驶室 + 后斗，后斗开口一条横线
-			_car_poly(img, [Vector2(22, 70), Vector2(30, 54), Vector2(46, 46), Vector2(62, 46), Vector2(62, 56), Vector2(104, 56), Vector2(104, 78), Vector2(96, 84), Vector2(30, 84), Vector2(22, 78)], col)
-			_seg_paint(img, Vector2(46, 56), Vector2(62, 56), 2.6, col)
-			_seg_paint(img, Vector2(62, 66), Vector2(104, 66), 2.6, col)
-			_ring_paint(img, Vector2(38, 92), 9.0, 2.8, col)
-			_ring_paint(img, Vector2(90, 92), 9.0, 2.8, col)
+			_poly_fill(img, [Vector2(20, 86), Vector2(22, 66), Vector2(38, 56), Vector2(54, 56), Vector2(54, 86)], col)
+			img.fill_rect(Rect2i(56, 64, 52, 22), col)
+			img.fill_rect(Rect2i(60, 67, 44, 14), bg)
+			img.fill_rect(Rect2i(28, 60, 20, 6), bg)
+			_disc_paint(img, Vector2(38, 86), 8.0, col)
+			_disc_paint(img, Vector2(96, 86), 8.0, col)
 		"van":
-			# 面包车：方正高箱，前面一个斜切
-			_car_poly(img, [Vector2(24, 74), Vector2(30, 48), Vector2(40, 42), Vector2(96, 42), Vector2(104, 54), Vector2(104, 80), Vector2(96, 86), Vector2(32, 86), Vector2(24, 80)], col)
-			_seg_paint(img, Vector2(34, 54), Vector2(100, 54), 2.6, col)
-			_ring_paint(img, Vector2(36, 94), 9.0, 2.8, col)
-			_ring_paint(img, Vector2(92, 94), 9.0, 2.8, col)
+			_poly_fill(img, [Vector2(20, 86), Vector2(22, 58), Vector2(34, 48), Vector2(96, 48), Vector2(108, 60), Vector2(108, 86)], col)
+			img.fill_rect(Rect2i(26, 54, 76, 8), bg)
+			img.fill_rect(Rect2i(92, 55, 12, 7), bg)
+			_disc_paint(img, Vector2(40, 86), 8.0, col)
+			_disc_paint(img, Vector2(96, 86), 8.0, col)
 		"truck":
-			# 卡车：前置驾驶楼 + 长货箱，三轴（后双轮）
-			_car_poly(img, [Vector2(18, 74), Vector2(22, 50), Vector2(30, 44), Vector2(44, 44), Vector2(44, 84), Vector2(26, 84), Vector2(18, 80)], col)
-			img.fill_rect(Rect2i(46, 44, 62, 3), col)
-			_car_poly(img, [Vector2(46, 44), Vector2(106, 44), Vector2(106, 84), Vector2(46, 84)], col)
-			_seg_paint(img, Vector2(46, 44), Vector2(46, 84), 3.0, col)
-			_ring_paint(img, Vector2(30, 92), 8.5, 2.6, col)
-			_ring_paint(img, Vector2(76, 94), 8.5, 2.6, col)
-			_ring_paint(img, Vector2(97, 94), 8.5, 2.6, col)
+			_poly_fill(img, [Vector2(16, 86), Vector2(18, 60), Vector2(30, 50), Vector2(44, 50), Vector2(44, 86)], col)
+			img.fill_rect(Rect2i(26, 54, 16, 7), bg)
+			img.fill_rect(Rect2i(46, 46, 66, 40), col)
+			img.fill_rect(Rect2i(51, 51, 56, 30), bg)
+			_disc_paint(img, Vector2(30, 86), 7.0, col)
+			_disc_paint(img, Vector2(78, 86), 7.0, col)
+			_disc_paint(img, Vector2(102, 86), 7.0, col)
 		"armored":
-			# 装甲车：八边形车体 + 中央炮塔环
-			_car_poly(img, [Vector2(28, 58), Vector2(40, 42), Vector2(88, 42), Vector2(102, 58), Vector2(102, 76), Vector2(88, 86), Vector2(40, 86), Vector2(28, 76)], col)
-			_ring_paint(img, Vector2(64, 64), 14.0, 3.0, col)
-			_seg_paint(img, Vector2(64, 50), Vector2(64, 40), 3.4, col)
-			_ring_paint(img, Vector2(38, 94), 8.0, 2.6, col)
-			_ring_paint(img, Vector2(90, 94), 8.0, 2.6, col)
+			_poly_fill(img, [Vector2(16, 86), Vector2(20, 68), Vector2(32, 56), Vector2(94, 56), Vector2(108, 68), Vector2(108, 86)], col)
+			img.fill_rect(Rect2i(48, 44, 30, 14), col)
+			img.fill_rect(Rect2i(66, 46, 26, 4), col)
+			img.fill_rect(Rect2i(28, 62, 68, 5), bg)
+			_disc_paint(img, Vector2(38, 86), 8.0, col)
+			_disc_paint(img, Vector2(94, 86), 8.0, col)
 		_:
-			_car_poly(img, [Vector2(30, 46), Vector2(40, 38), Vector2(92, 38), Vector2(104, 48), Vector2(104, 74), Vector2(98, 82), Vector2(34, 82), Vector2(24, 74), Vector2(24, 52)], col)
-			_ring_paint(img, Vector2(38, 94), 10.0, 2.5, col)
-			_ring_paint(img, Vector2(90, 94), 10.5, 3.0, col)
+			_poly_fill(img, [Vector2(18, 86), Vector2(22, 70), Vector2(36, 58), Vector2(92, 58), Vector2(106, 70), Vector2(108, 86)], col)
+			img.fill_rect(Rect2i(44, 63, 40, 7), bg)
+			_disc_paint(img, Vector2(40, 86), 8.0, col)
+			_disc_paint(img, Vector2(94, 86), 8.0, col)
+
 
 func _white_frame_texture() -> ImageTexture:
 	var s := 140
@@ -16751,7 +16800,7 @@ func _make_marker(text: String, col: Color) -> Node3D:
 	root.add_child(high)
 	var sp := Sprite3D.new()
 	sp.name = "Icon"
-	sp.texture = _marker_texture(col)
+	sp.texture = _marker_texture(col, 0)
 	sp.pixel_size = 0.0218
 	sp.no_depth_test = true
 	sp.render_priority = 10
@@ -16800,7 +16849,7 @@ func _make_car_marker(col: Color, kind := "pickup") -> Node3D:
 	root.add_child(high)
 	var sp := Sprite3D.new()
 	sp.name = "Icon"
-	sp.texture = _car_marker_texture(col, kind)
+	sp.texture = _car_marker_texture(col, kind, 0)
 	sp.pixel_size = 0.036
 	sp.no_depth_test = true
 	sp.render_priority = 10
@@ -16820,16 +16869,18 @@ func _make_car_marker(col: Color, kind := "pickup") -> Node3D:
 	return root
 
 
-func _refresh_car_marker_color(root: Node3D, col: Color, kind := "pickup") -> void :
+func _refresh_car_marker_color(root: Node3D, col: Color, kind := "pickup", pips := 0) -> void :
 	var old: Color = root.get_meta("col", Color(-1, -1, -1))
 	var okind: String = str(root.get_meta("kind", ""))
-	if old == col and okind == kind:
+	var opips: int = int(root.get_meta("pips", -1))
+	if old == col and okind == kind and opips == pips:
 		return
 	root.set_meta("col", col)
 	root.set_meta("kind", kind)
+	root.set_meta("pips", pips)
 	var icon: Sprite3D = root.get_node_or_null("Icon")
 	if icon != null:
-		icon.texture = _car_marker_texture(col, kind)
+		icon.texture = _car_marker_texture(col, kind, int(root.get_meta("pips", 0)))
 	var line: MeshInstance3D = root.get_node_or_null("Line")
 	if line != null and line.material_override != null:
 		line.material_override.albedo_color = col
@@ -17731,6 +17782,13 @@ func _update_markers() -> void :
 			mk.visible = false
 		else:
 			mk.visible = true
+			# 牌子顶上那排小方块 = 这个队几个人（《无感染区》那种一眼数人的做法）
+			var ncnt: int = squads[i].size()
+			if int(mk.get_meta("pips", -1)) != ncnt:
+				mk.set_meta("pips", ncnt)
+				var ic2: Sprite3D = mk.get_node_or_null("Icon")
+				if ic2 != null:
+					ic2.texture = _marker_texture(Color(mk.get_meta("col")), ncnt)
 			var an: Dictionary = _squad_anchor(i)
 			entries.append({"node": mk, "base": an["base"], "anchor_y": an["anchor_y"], "kind": 0, "si": i, "sel": selected_squads.has(i)})
 	for v in vehicles:
@@ -17743,11 +17801,13 @@ func _update_markers() -> void :
 		# 用户要求：空车白、有人上车的车绿
 		var vcol: Color = Color(0.22, 0.94, 0.52) if occupied else Color(1.0, 1.0, 1.0)
 		var vkind: String = str(v.get("type", "pickup"))
+		var nride: int = int(v["riders"].size())
 		if mk2 == null:
 			mk2 = _make_car_marker(vcol, vkind)
+			mk2.set_meta("pips", nride)
 			v["marker"] = mk2
 		else:
-			_refresh_car_marker_color(mk2, vcol, vkind)
+			_refresh_car_marker_color(mk2, vcol, vkind, nride)
 		entries.append({"node": mk2, "base": v["node"].position, "anchor_y": 2.2, "kind": 1, "si": -1, "sel": selected_vehicle == v})
 
 	var used: Array = []
@@ -17823,13 +17883,24 @@ func _update_markers() -> void :
 
 			var line: Node3D = node.get_node_or_null("Line")
 			if line != null:
-
-				if stack_i == bottom_i and base_y <= 7.0:
-					var L: float = clamp(base_y - BOX_HALF, 0.5, 80.0)
-					line.visible = true
-					line.scale = Vector3(1.0, L, 1.0)
-					line.global_basis = Basis.IDENTITY
-					line.position = Vector3(0.0, - (L * 0.5 + BOX_HALF), 0.0)
+				# 牌子是浮在单位上方的，"杆"必须从牌子下沿一直连到地面那个人身上，
+				# 不能只在贴近地面时才画——否则镜头一拉近牌子被抬高，杆子就"断"在半空
+				if stack_i == bottom_i:
+					var bm: Vector3 = node.position
+					var halfw: float = card_h * 0.5
+					var foot: Vector3 = Vector3(bm.x, float(group_base.y) + 0.12, bm.z)
+					var topy: float = bm.y - halfw
+					var L: float = topy - foot.y
+					if L > 0.2:
+						line.visible = true
+						line.top_level = true
+						# 0.12 米粗的杆子在 50 米视距外只有 1 像素，等于看不见；按缩放补粗
+						var kw: float = clampf(zd * 1.5, 1.0, 6.0)
+						line.scale = Vector3(kw, L, kw)
+						line.global_basis = Basis.IDENTITY
+						line.position = Vector3(foot.x, foot.y + L * 0.5, foot.z)
+					else:
+						line.visible = false
 				else:
 					line.visible = false
 
