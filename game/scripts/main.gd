@@ -7865,6 +7865,11 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
+	{"v": "8.42", "items": [
+		"修上一版牌子下面的连杆根本没画出来：代码里用了 MeshInstance3D 没有的 translation 属性、还给网格塞了 render_priority，两个运行时错误直接把这段吞了；现在改用 position，并按卡片真实半高算长度", 
+		"连杆加了一条黑色描边杆：白框白车的杆子是白的，压在雪地上等于看不见，描边后任何背景都看得清", 
+		"牌子里的图案全部收进框内留出内边距（上一版小人头顶脚底都压到框线上了）", 
+	]}, 
 	{"v": "8.41", "items": [
 		"标识照《无感染区》重做：近黑战术卡 + 亮色描边 + 实心剪影（小人/车都是实心块，不是线稿），牌子顶上排一行小方块表示这个队几个人，一眼数人", 
 		"汽车图案按车型区分，而且是侧面剪影：轿车（低趴带舱）、皮卡（驾驶室+货斗）、面包车（高箱）、卡车（驾驶楼+长货箱+三轴）、装甲车（船形车体+炮塔+炮管）；空车白框白车，有人上车绿框绿车", 
@@ -16687,13 +16692,14 @@ func _marker_texture(col: Color, pips := 0) -> ImageTexture:
 	_pips_paint(img, pips, 8, Color(0.92, 0.97, 0.94, 1.0))
 
 	# 实心小人（头是实心圆，四肢是粗线段，远看就是一块结实的剪影）
-	var fig: Color = Color(minf(1.0, 0.62 + col.r * 0.25), minf(1.0, 0.94 + col.g * 0.06), minf(1.0, 0.80 + col.b * 0.15), 1.0)
-	_disc_paint(img, Vector2(64, 52), 12.0, fig)
-	_seg_paint(img, Vector2(64, 63), Vector2(63, 88), 9.0, fig)
-	_seg_paint(img, Vector2(64, 68), Vector2(45, 80), 6.5, fig)
-	_seg_paint(img, Vector2(64, 68), Vector2(84, 78), 6.5, fig)
-	_seg_paint(img, Vector2(63, 88), Vector2(52, 110), 7.5, fig)
-	_seg_paint(img, Vector2(63, 88), Vector2(78, 108), 7.5, fig)
+	var fig: Color = Color(minf(1.0, 0.56 + col.r * 0.30), minf(1.0, 0.92 + col.g * 0.06), minf(1.0, 0.74 + col.b * 0.18), 1.0)
+	# 全身都收在卡片内边距里（卡是 y18..114，图占 34..100，四周至少留 10 像素）
+	_disc_paint(img, Vector2(64, 47), 9.0, fig)
+	_seg_paint(img, Vector2(64, 56), Vector2(63, 74), 7.0, fig)
+	_seg_paint(img, Vector2(64, 60), Vector2(50, 70), 5.0, fig)
+	_seg_paint(img, Vector2(64, 60), Vector2(78, 68), 5.0, fig)
+	_seg_paint(img, Vector2(63, 74), Vector2(55, 98), 5.6, fig)
+	_seg_paint(img, Vector2(63, 74), Vector2(73, 96), 5.6, fig)
 	var mk_tex := ImageTexture.create_from_image(img)
 	_mark_tex_cache[k_mk] = mk_tex
 	return mk_tex
@@ -16816,8 +16822,23 @@ func _make_marker(text: String, col: Color) -> Node3D:
 	lmat.no_depth_test = true
 	line_mi.material_override = lmat
 	line_mi.mesh = bm
+	lmat.render_priority = 12
 	line_mi.visible = false
 	root.add_child(line_mi)
+	var shade_mi := MeshInstance3D.new()
+	shade_mi.name = "LineShade"
+	var sbm := BoxMesh.new()
+	sbm.size = Vector3(0.12, 1.0, 0.12)
+	var smat := StandardMaterial3D.new()
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.albedo_color = Color(0.02, 0.03, 0.03, 0.5)
+	smat.no_depth_test = true
+	shade_mi.material_override = smat
+	shade_mi.mesh = sbm
+	smat.render_priority = 11
+	shade_mi.visible = false
+	root.add_child(shade_mi)
 	var lb := Label3D.new()
 	lb.name = "Letter"
 	lb.text = text
@@ -16864,8 +16885,23 @@ func _make_car_marker(col: Color, kind := "pickup") -> Node3D:
 	lmat.no_depth_test = true
 	line_mi.material_override = lmat
 	line_mi.mesh = bm
+	lmat.render_priority = 12
 	line_mi.visible = false
 	root.add_child(line_mi)
+	var shade_mi := MeshInstance3D.new()
+	shade_mi.name = "LineShade"
+	var sbm := BoxMesh.new()
+	sbm.size = Vector3(0.12, 1.0, 0.12)
+	var smat := StandardMaterial3D.new()
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.albedo_color = Color(0.02, 0.03, 0.03, 0.5)
+	smat.no_depth_test = true
+	shade_mi.material_override = smat
+	shade_mi.mesh = sbm
+	smat.render_priority = 11
+	shade_mi.visible = false
+	root.add_child(shade_mi)
 	return root
 
 
@@ -17753,8 +17789,15 @@ func _apply_icon_scale(f: float) -> void :
 
 
 var marker_dt_ms: int = 0
+var _mark_dbg_ms := 0
 
 func _update_markers() -> void :
+	if OS.has_environment("MARKDBG") and Time.get_ticks_msec() - _mark_dbg_ms > 900:
+		_mark_dbg_ms = Time.get_ticks_msec()
+		var szs: Array = []
+		for ii in range(squads.size()):
+			szs.append(squads[ii].size())
+		print("MARKDBG tick markers=", squad_markers.size(), " squads=", szs, " veh=", vehicles.size())
 	if squad_markers.size() < 5:
 		return
 	var dtk: float = 0.016
@@ -17883,26 +17926,42 @@ func _update_markers() -> void :
 
 			var line: Node3D = node.get_node_or_null("Line")
 			if line != null:
-				# 牌子是浮在单位上方的，"杆"必须从牌子下沿一直连到地面那个人身上，
-				# 不能只在贴近地面时才画——否则镜头一拉近牌子被抬高，杆子就"断"在半空
+				# 杆子挂在牌子下面，必须从"牌底"一直连到地面那个人脚下。
+				# 长度按卡片的真实半高（图标像素×卡片在贴图里的占比）算，牌子放大缩小都不断
 				if stack_i == bottom_i:
-					var bm: Vector3 = node.position
-					var halfw: float = card_h * 0.5
-					var foot: Vector3 = Vector3(bm.x, float(group_base.y) + 0.12, bm.z)
-					var topy: float = bm.y - halfw
-					var L: float = topy - foot.y
-					if L > 0.2:
+					var ic0: Sprite3D = node.get_node_or_null("Icon")
+					var px0: float = 0.0218
+					if ic0 != null:
+						px0 = ic0.pixel_size
+					var is_car: bool = node.get_meta("kind", null) != null
+					var hz: float = (42.0 if is_car else 48.0) * px0   # 卡片半高（本地单位）：队伍卡 96px / 汽车卡 84px
+					var sc: float = maxf(0.001, node.scale.y)
+					var gap_w: float = float(node.position.y) - float(group_base.y) - hz * sc
+					if OS.has_environment("MARKDBG") and Time.get_ticks_msec() - _mark_dbg_ms > 900 and g["kind"] == 0 and int(g["si"]) == 0:
+						_mark_dbg_ms = Time.get_ticks_msec()
+						print("MARKDBG y=", snappedf(node.position.y, 0.01), " gy=", snappedf(float(group_base.y), 0.01), " sc=", snappedf(sc, 0.01), " hz=", snappedf(hz, 0.01), " gap=", snappedf(gap_w, 0.01))
+					var shade: Node3D = node.get_node_or_null("LineShade")
+					if gap_w > 0.12:
+						var L_loc: float = gap_w / sc
 						line.visible = true
-						line.top_level = true
-						# 0.12 米粗的杆子在 50 米视距外只有 1 像素，等于看不见；按缩放补粗
-						var kw: float = clampf(zd * 1.5, 1.0, 6.0)
-						line.scale = Vector3(kw, L, kw)
-						line.global_basis = Basis.IDENTITY
-						line.position = Vector3(foot.x, foot.y + L * 0.5, foot.z)
+						line.top_level = false
+						line.position = Vector3(0.0, - (hz + L_loc * 0.5), 0.0)
+						line.scale = Vector3(0.30, L_loc, 0.30)
+						line.rotation = Vector3.ZERO
+						if shade != null:
+							shade.visible = true
+							shade.top_level = false
+							shade.position = Vector3(0.0, - (hz + L_loc * 0.5), 0.0)
+							shade.scale = Vector3(0.52, L_loc + 0.12, 0.52)
 					else:
 						line.visible = false
+						if shade != null:
+							shade.visible = false
 				else:
 					line.visible = false
+					var sh2: Node3D = node.get_node_or_null("LineShade")
+					if sh2 != null:
+						sh2.visible = false
 
 			var high: Node3D = node.get_node_or_null("High")
 			if high != null:
@@ -20886,6 +20945,14 @@ func _shot_mode() -> void :
 				cam_target = Vector3(u0.position.x, 0, u0.position.z)
 		if OS.has_environment("VEHMARK"):
 			# 图标检查：营区旁摆齐五种车（空车），再拉进一队人，看白/绿与车型轮廓
+			# 测试用：把前几个人编进 A 队，让牌子/连杆真的画出来
+			if not survivors.is_empty():
+				var sqv: Array = []
+				for k2 in range(mini(4, survivors.size())):
+					if is_instance_valid(survivors[k2]):
+						sqv.append(survivors[k2])
+				squads[0] = sqv
+				print("VEHMARK squad0=", sqv.size())
 			var proxy: Array = []
 			for k in range(VEH_TYPES.size()):
 				var vt: String = str(VEH_TYPES.keys()[k])
@@ -20897,6 +20964,16 @@ func _shot_mode() -> void :
 				var sv: Dictionary = _vehicle_at(camp_pos + Vector3(-16.0, 0.0, 14.0), 6.0)
 				print("VEHMARK veh=", sv.size())
 			_update_markers()
+			cam_trans_active = false
+			cam_fly_active = false
+			cam_dist = 28.0
+			if not squads.is_empty() and not squads[0].is_empty():
+				var u1: Node3D = squads[0][0]
+				cam_target = Vector3(u1.position.x, 0, u1.position.z)
+			_update_camera()
+			await get_tree().create_timer(0.9).timeout
+			_update_camera()
+			await _save_shot_named("mz.png")
 		for i in range(3):
 			cam_trans_active = false
 			cam_fly_active = false
