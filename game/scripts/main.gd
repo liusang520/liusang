@@ -15042,6 +15042,15 @@ func _scav_tick(dt: float) -> void :
 		var carried: int = int(round(cap_n - float(b["stock"])))
 		var avail: int = revealed - carried
 		if avail <= 0:
+			# 已经搜出来的都搬空了：搜完的楼要先把背上的货送回仓，
+			# 不然后面直接 continue 会让人扛着货永远卡在楼里
+			if sp >= 1.0:
+				var carry_any: Array = []
+				for u2 in workers:
+					if int(u2.get_meta("carry_n", 0)) > 0:
+						carry_any.append(u2)
+				if not carry_any.is_empty():
+					_start_haulback(carry_any, b, true)
 			continue
 		var per_rate: float = 0.7 * mult
 		for u in workers:
