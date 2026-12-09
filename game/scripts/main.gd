@@ -7843,7 +7843,16 @@ func _build_menu() -> void :
 	menu_panel.visible = false
 
 const CHANGELOG: Array = [
-	{"v": "8.38", "items": [
+	{"v": "8.39", "items": [
+		"修联机玩一会儿闪退：每分钟自动存档改成后台线程写盘，主线程不再卡几秒被系统当无响应杀掉；同步存档前先把后台写盘排干净，避免同一个文件两边抢写", 
+		"修队友重进还要重选总部：房主记着他上次的营地坐标和全部设施，队友再进房自动把总部和围墙/塔/大门摆回原位（并且直接置为已完工，塔配上守卫），进游戏不用再选点", 
+		"修联机掉线丢进度：队友被房主退出/断线时会先存盘再关房；房主那边队友一掉线也立刻落盘，程序崩了也丢不了他的基地", 
+		"修重连时被房主进度覆盖：房主同步只带世界进度（第几天/季节），不再把房主的资源、总部血量、建筑归属硬灌给队友，队友的家底和楼不会被串成房主的", 
+		"修队友掉线后小队标识不释放（每掉一次线漏一批节点，越玩越卡）；修重连时误弹「两个营地离得太近」；修右上角延迟文字每帧拼字符串", 
+		"修地图传输进度条的百分号格式报错（发送/接收地图 0% 那两行在真机上每帧刷错误日志）", 
+		"修联机时查询已断开 peer 的延迟会报 null；开房时重复连接信号导致的重复回调", 
+	]}
+	, {"v": "8.38", "items": [
 		"房主可以先开好房间、把地图加载好、自己直接进游戏（不用干等队友）", 
 		"队友随时进房：房主在后台把当前地图压缩分块推给他，队友本机生成同一座城后直接进游戏", 
 		"队友进游戏后房主立刻把当前进度同步过去：第几天、季节、资源、总部血量、建筑归属与库存、哨塔，看到的不是重新开的新局", 
@@ -12255,7 +12264,19 @@ func _switch_bgm(path: String) -> void :
 
 
 
-func _save_game() -> void :
+var save_thread: Thread = null
+var lan_ally_restored := false
+var lan_ally_returning := false
+var lan_hud_ms := 0
+
+func _write_save_file(path: String, txt: String) -> void:
+	var f2 := FileAccess.open(path, FileAccess.WRITE)
+	if f2 == null:
+		return
+	f2.store_string(txt)
+	f2.close()
+
+func _save_game(bg: bool = false) -> void :
 	if active_save_path == "":
 		return
 	if day > best_day:
@@ -12366,10 +12387,24 @@ func _save_game() -> void :
 		active_save_path = "user://lan_save_client.json"
 	elif lan_role == 1:
 		active_save_path = "user://lan_save.json"
+	var txt := JSON.stringify(d)
+	if bg:
+		# 联机自动存档走后台线程：原来在主线程 stringify 一个几 MB 的字典，手机上一卡就是好几秒，
+		# 系统直接判定"应用无响应"把游戏杀掉 —— 这就是联机玩一会儿闪退的真凶。
+		if save_thread != null:
+			if save_thread.is_started():
+				return
+			save_thread.wait_to_finish()
+			save_thread = null
+		var pth := active_save_path
+		save_thread = Thread.new()
+		save_thread.start(_write_save_file.bind(pth, txt))
+		return
+	_flush_save_thread()
 	var f := FileAccess.open(active_save_path, FileAccess.WRITE)
 	if f == null:
 		return
-	f.store_string(JSON.stringify(d))
+	f.store_string(txt)
 	f.close()
 
 func _load_game() -> bool:
@@ -13700,7 +13735,7 @@ func _process(delta: float) -> void :
 			elif now_ms - lan_save_ms >= 60000:
 				# 联机每 1 分钟自动落一次本地存档（原来 3 分钟，崩一次丢太多）
 				lan_save_ms = now_ms
-				_save_game()
+				_save_game(true)
 				_toast("联机进度已自动保存（每 1 分钟）")
 			if lan_role == 2:
 				if lan_last_snap_ms == 0:
@@ -21456,7 +21491,12 @@ func _lan_ip() -> String:
 	return "127.0.0.1"
 
 func _lan_peer_id() -> int:
+	var enet0 := multiplayer.multiplayer_peer as ENetMultiplayerPeer
 	for pid in multiplayer.get_peers():
+		if enet0 != null:
+			var pkt0: ENetPacketPeer = enet0.get_peer(int(pid))
+			if pkt0 != null and pkt0.get_state() != ENetPacketPeer.STATE_CONNECTED:
+				continue
 		return int(pid)
 	return 0
 
@@ -21469,6 +21509,10 @@ func _lan_host() -> bool:
 		_toast("开房失败：端口被占用")
 		return false
 	multiplayer.multiplayer_peer = peer
+	if multiplayer.peer_connected.is_connected(_lan_on_peer_in):
+		multiplayer.peer_connected.disconnect(_lan_on_peer_in)
+	if multiplayer.peer_disconnected.is_connected(_lan_on_peer_out):
+		multiplayer.peer_disconnected.disconnect(_lan_on_peer_out)
 	multiplayer.peer_connected.connect(_lan_on_peer_in)
 	multiplayer.peer_disconnected.connect(_lan_on_peer_out)
 	lan_role = 1
@@ -21493,7 +21537,15 @@ func _lan_join(ip: String) -> void:
 	lan_status = "正在连接 " + ip + " …"
 	print("LAN_JOIN try ", ip)
 
+func _flush_save_thread() -> void:
+	if save_thread == null:
+		return
+	if save_thread.is_started():
+		save_thread.wait_to_finish()
+	save_thread = null
+
 func _lan_close() -> void:
+	_flush_save_thread()
 	if multiplayer.multiplayer_peer != null:
 		multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = null
@@ -21515,6 +21567,10 @@ func _lan_close() -> void:
 	lan_save_ms = 0
 	lan_last_snap_ms = 0
 	lan_fog_last = PackedByteArray()
+	lan_ally_offline = false
+	lan_ally_restored = false
+	lan_ally_structs = []
+	lan_ally_camp = []
 	_lan_clear_remote()
 
 func _lan_relax_timeout(wide := true) -> void:
@@ -21555,11 +21611,16 @@ func _lan_on_peer_out(id: int) -> void:
 			if is_instance_valid(m):
 				m.queue_free()
 		remote_units.clear()
-		remote_squad_marks = []
+		# 这里原来只把数组清空、节点没释放 —— 队友每掉一次线就漏一批小队标识（越玩越卡/越吃内存）
+		for sm in remote_squad_marks:
+			if is_instance_valid(sm):
+				sm.queue_free()
+		remote_squad_marks.clear()
 		remote = {"n": lan_ally_name if lan_ally_name != "" else "队友营地", "c": lan_ally_camp, "u": [], "s": lan_ally_structs}
 		_lan_apply_remote()
 		lan_status = "队友已离线：他的小队已下线，建筑与标识保留"
 		_toast("队友离线：他的小队已下线，建筑与总部标识保留")
+		_save_game(true)
 	else:
 		lan_status = "对方离开了房间"
 		lan_started = false
@@ -21587,8 +21648,9 @@ func _lan_on_host_left() -> void:
 func _lan_host_gone() -> void :
 	if lan_role != 2:
 		return
-	_toast("房主已经退出 / 断线，回到联机界面")
+	_toast("房主已经退出 / 断线，进度已保存，回到联机界面")
 	time_scale = 0.0
+	_save_game()
 	_lan_close()
 	_lan_clear_remote()
 	lan_status = "房主已经退出 / 断线，房间已关闭"
@@ -21615,35 +21677,30 @@ func net_save_sync(d: Dictionary) -> void:
 	if lan_role != 2:
 		return
 	# 房主把自己的最新进度发过来：日夜/资源/总部血量/建筑归属与库存 + 队友镜像数据
+	# 判断"这次是不是老队友重连"：房主那侧存着上次的队友营地 + 队友名字
+	var al_in: Dictionary = d.get("ally", {})
+	var al_c: Array = (al_in.get("c", []) as Array)
+	var al_nm: String = str(al_in.get("nm", ""))
+	var rejoin: bool = al_c.size() >= 2 and (absf(float(al_c[0])) > 0.5 or absf(float(al_c[1])) > 0.5)
+	if rejoin and al_nm != "" and lan_name != "" and al_nm != lan_name:
+		rejoin = false
 	if d.has("day"):
-		day = int(d.get("day", day))
-		season = _season_of_day(day)
-		_apply_season()
-	scrap = int(d.get("scrap", scrap))
-	food = int(d.get("food", food))
-	ammo = int(d.get("ammo", ammo))
-	med = int(d.get("med", med))
-	wood = int(d.get("wood", wood))
-	fuel = int(d.get("fuel", fuel))
-	tech = float(d.get("tech", tech))
-	camp_hp = float(d.get("hp", camp_hp))
-	for rec in d.get("blds", []):
-		var px2: float = float(rec[0])
-		var pz2: float = float(rec[1])
-		var bestb: Dictionary = {}
-		var bdist := 6.0
-		for bb in buildings:
-			var dd: float = Vector2(bb["pos"].x - px2, bb["pos"].z - pz2).length()
-			if dd < bdist:
-				bdist = dd
-				bestb = bb
-		if bestb.is_empty():
-			continue
-		bestb["stock"] = float(rec[2])
-		var rl := str(rec[3])
-		if rl != "":
-			bestb["role"] = rl
-			_mark_role(bestb)
+		var nd: int = int(d.get("day", day))
+		if nd > day:
+			day = nd
+			season = _season_of_day(day)
+			_apply_season()
+	if rejoin:
+		# 重连：房主发的资源/总部血量是他自己的，不能盖掉队友自己的家底
+		if d.has("ally"):
+			var al0: Dictionary = d.get("ally", {})
+			lan_ally_name = str(al0.get("nm", lan_ally_name))
+			lan_ally_structs = (al0.get("s", []) as Array).duplicate(true)
+			lan_ally_camp = (al0.get("c", []) as Array).duplicate(true)
+		print("LAN_SAVE_SYNC_REJOIN day=", day)
+		return
+	# 注意：这里只同步"世界进度"（第几天/季节），不再把房主的资源、总部血量、建筑归属
+	# 硬灌到队友身上 —— 那会让队友的家底和楼都变成房主的，属于逻辑串味。
 	if d.has("ally"):
 		var al: Dictionary = d.get("ally", {})
 		lan_ally_name = str(al.get("nm", ""))
@@ -21658,18 +21715,22 @@ func net_hello(nm: String) -> void:
 		return
 	var rid: int = multiplayer.get_remote_sender_id()
 	lan_peer_name = nm
+	lan_ally_returning = lan_ally_offline
+	lan_ally_offline = false
 	lan_status = nm + " 已进房"
 	print("LAN_HELLO ", rid, " ", nm)
+	lan_ally_name = nm
 	net_welcome.rpc_id(rid, lan_name, _lan_ip())
-	if lan_started and lan_host_map_ok and lan_src_path != "":
-		# 对局已经开着：不等面板操作，直接把当前地图后台推过去，推完再同步进度
-		lan_ally_name = nm
+	if lan_host_map_ok and lan_src_path != "":
+		# 地图已经准备好了（无论开局没开局）：直接后台推过去，不用再逼房主点按钮
 		lan_client_map_ok = false
 		lan_map_tries = 0
-		net_lobby.rpc_id(rid, {"host_ok": true, "client_ok": false, "msg": "房主已开局，正在把当前地图发给你"})
-		lan_status = "队友 " + nm + " 中途进房，正在同步地图 …"
+		var _m0: String = "房主已开局，正在把当前地图发给你" if lan_started else "房主地图已就绪，正在发给你"
+		net_lobby.rpc_id(rid, {"host_ok": true, "client_ok": false, "msg": _m0})
+		lan_status = "队友 " + nm + " 已进房，正在同步地图 …"
 		_lan_refresh_panel()
-		_toast("队友进来了，正在后台同步地图")
+		if lan_started:
+			_toast("队友进来了，正在后台同步地图")
 		_lan_push_map({"path": lan_src_path, "meta": lan_src_meta})
 		return
 	net_lobby.rpc_id(rid, {"host_ok": lan_host_map_ok, "client_ok": false, "msg": "已进房，等房主生成并发送地图"})
@@ -21765,7 +21826,7 @@ func _lan_push_map(desc: Dictionary) -> void :
 	lan_send_i = 0
 	net_map_begin.rpc_id(rid, n, total, desc)
 	print("LAN_PUSH bytes=", total, " chunks=", n)
-	lan_status = "发送地图 0%（0/%d）" % n
+	lan_status = "发送地图 0%%（0/%d）" % n
 	_lan_refresh_panel()
 	for i in range(n):
 		var a: int = i * LAN_CHUNK
@@ -21790,7 +21851,7 @@ func net_map_begin(n: int, total: int, desc: Dictionary) -> void:
 	lan_map_desc = desc
 	lan_map_done = false
 	lan_map_tries = 0
-	lan_status = "接收地图 0%（0/%d）" % n
+	lan_status = "接收地图 0%%（0/%d）" % n
 	print("LAN_MAP_BEGIN ", n, " ", total)
 	_lan_refresh_panel()
 
@@ -21903,16 +21964,13 @@ func net_client_ready() -> void:
 	if lan_role == 1:
 		# 客户端地图就绪：把房主当前最新进度同步过去（上次存档的改动直接生效）
 		var rid2: int = multiplayer.get_remote_sender_id()
-		var bl: Array = []
-		for bb2 in buildings:
-			if str(bb2.get("role", "")) == "" and float(bb2.get("stock", 0.0)) <= 0.0:
-				continue
-			bl.append([bb2["pos"].x, bb2["pos"].z, float(bb2.get("stock", 0.0)), str(bb2.get("role", ""))])
+		var rl_ret: bool = lan_ally_returning or lan_ally_offline
 		net_save_sync.rpc_id(rid2, {
-			"day": day, "scrap": scrap, "food": food, "ammo": ammo, "med": med, "wood": wood, "fuel": fuel, 
-			"tech": tech, "hp": camp_hp, "blds": bl, 
-			"ally": {"nm": lan_ally_name, "off": lan_ally_offline, "s": lan_ally_structs, "c": lan_ally_camp}, 
+			"day": day, 
+			"ally": {"nm": lan_ally_name if rl_ret else "", "off": rl_ret, 
+				"s": lan_ally_structs if rl_ret else [], "c": lan_ally_camp if rl_ret else []}, 
 		})
+		lan_ally_returning = false
 	if lan_role == 1 and lan_started:
 		# 队友是中途进房：地图已在他那边生成完，直接让他进游戏并告诉他房主营地位置
 		net_start.rpc_id(multiplayer.get_remote_sender_id())
@@ -22078,6 +22136,72 @@ func _lan_ui_start() -> void :
 	else:
 		_lan_hide_panel_and_pick()
 
+func _lan_try_restore_own_base() -> bool:
+	# 队友中途退出又进来：直接用房主记着的"他的营地坐标 + 他的设施"把基地摆回来，
+	# 不再让他重新选总部（之前这个坑很致命）。
+	if lan_role != 2:
+		return false
+	if camp_pos != Vector3.ZERO and hq_bld != null:
+		return true
+	var cp: Array = lan_ally_camp
+	if cp.size() < 2:
+		return false
+	var cx: float = float(cp[0])
+	var cz: float = float(cp[1])
+	if absf(cx) < 0.5 and absf(cz) < 0.5:
+		return false
+	camp_pos = Vector3(cx, 0.0, cz)
+	var hb: Dictionary = {}
+	var bd0: float = 16.0
+	for bb in buildings:
+		var dd: float = Vector2(float(bb["pos"].x) - cx, float(bb["pos"].z) - cz).length()
+		if dd < bd0:
+			bd0 = dd
+			hb = bb
+	if not hb.is_empty():
+		hq_bld = hb
+		hb["role"] = "hq"
+		hb["stock"] = maxf(float(hb.get("stock", 0.0)), 140.0)
+		hb["stock_max"] = maxf(float(hb.get("stock_max", 0.0)), 180.0)
+		_mark_role(hb)
+	if nav_bits.size() == nav_n * nav_n:
+		_nav_unblock_circle(camp_pos, 4.5)
+	_apply_hq()
+	for rec in lan_ally_structs:
+		var ra: Array = rec as Array
+		if ra.size() < 4:
+			continue
+		var kk := str(ra[3])
+		if kk == "" or kk == "tower_ruin":
+			continue
+		var sn: int = structures.size()
+		var tn: int = towers.size()
+		_make_structure(kk, float(ra[0]), float(ra[1]), float(ra[2]))
+		if kk == "tower":
+			if towers.size() > tn:
+				var tw0: Dictionary = towers[towers.size() - 1]
+				tw0["built"] = 1.0
+				tw0["crew"] = maxi(1, int(tw0.get("crew", 0)))
+		elif structures.size() > sn:
+			var st0: Dictionary = structures[structures.size() - 1]
+			st0["built"] = 1.0
+			st0["bt"] = 0.01
+	lan_ally_offline = false
+	_fog_bootstrap()
+	if survivors.is_empty():
+		_spawn_initial_survivors()
+	phase = "day"
+	_set_phase("day")
+	_apply_daylight()
+	time_scale = 1.0
+	_pick_hud(true)
+	_apply_quality()
+	lan_ally_restored = true
+	_save_game()
+	print("LAN_CLIENT_BASE_RESTORED camp=", camp_pos, " structs=", lan_ally_structs.size())
+	return true
+
+
 func _lan_hide_panel_and_pick() -> void :
 	lan_status = ""
 	lan_save_ms = 0
@@ -22124,6 +22248,12 @@ func net_start() -> void:
 	lan_started = true
 	lan_last_snap_ms = Time.get_ticks_msec()
 	_lan_relax_timeout(false)
+	if _lan_try_restore_own_base():
+		_lan_start_no_pick()
+		_toast("欢迎回来：总部和你的设施已恢复，不用再选总部")
+		if _lan_peer_id() > 0:
+			net_hq.rpc_id(1, camp_pos.x, camp_pos.z, lan_name)
+		return
 	_lan_hide_panel_and_pick()
 	if OS.has_environment("LANCLIENT"):
 		await get_tree().create_timer(1.0).timeout
@@ -22143,7 +22273,14 @@ func net_start() -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_hq(x: float, z: float, nm: String) -> void:
-	if camp_pos != Vector3.ZERO and Vector2(x, z).distance_to(Vector2(camp_pos.x, camp_pos.z)) < 20.0:
+	# 队友重连会把原来的营地坐标再发一遍，这时距离当然是 0，不能弹"离得太近"
+	var same_as_before: bool = false
+	if remote.has("camp_pos"):
+		var oldc: Variant = remote.get("camp_pos", null)
+		if oldc != null:
+			var oc: Vector2 = oldc
+			same_as_before = Vector2(x, z).distance_to(oc) < 3.0
+	if camp_pos != Vector3.ZERO and not same_as_before and Vector2(x, z).distance_to(Vector2(camp_pos.x, camp_pos.z)) < 20.0:
 		_toast("两个营地离得太近了，建议重新选点")
 	remote["n"] = nm
 	remote["camp_pos"] = Vector2(x, z)
@@ -22165,6 +22302,8 @@ func _lan_linked() -> bool:
 
 func _lan_peer_rtt(id: int) -> int:
 	if id <= 0:
+		return -1
+	if not multiplayer.get_peers().has(id):
 		return -1
 	var enet := multiplayer.multiplayer_peer as ENetMultiplayerPeer
 	if enet == null:
@@ -22210,6 +22349,10 @@ func _lan_hud_tick() -> void:
 	var show: bool = lan_started
 	if lan_hud_me != null:
 		lan_hud_me.visible = show
+	var nowh: int = Time.get_ticks_msec()
+	if nowh - lan_hud_ms < 400:
+		return
+	lan_hud_ms = nowh
 	if lan_hud_ally != null:
 		lan_hud_ally.visible = show
 	if not show:
@@ -22239,6 +22382,8 @@ func _lan_hud_tick() -> void:
 
 func _lan_send_snap() -> void:
 	if not _lan_linked():
+		return
+	if camp_pos == Vector3.ZERO:
 		return
 	var us: Array = []
 	for u in survivors:
