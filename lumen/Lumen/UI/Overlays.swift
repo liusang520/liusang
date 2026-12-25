@@ -89,6 +89,27 @@ struct FocusReticle: View {
     }
 }
 
+// MARK: - AE/AF 锁定框
+
+struct LockReticle: View {
+    var body: some View {
+        VStack(spacing: 3) {
+            Text("AE/AF")
+                .font(.system(size: 9, weight: .heavy))
+                .foregroundColor(Theme.live)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.black.opacity(0.55)))
+            RoundedRectangle(cornerRadius: 2)
+                .stroke(Theme.live, lineWidth: 1.6)
+                .frame(width: 74, height: 74)
+            Text("已锁定")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(Theme.live)
+        }
+    }
+}
+
 // MARK: - 图标按钮（SF Symbol 不存在时退回文字）
 
 struct SymbolButton: View {

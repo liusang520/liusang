@@ -37,6 +37,10 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var isoMax: Float = 3000
     @Published var torchOn = false
     @Published var busy = false
+    @Published var liveOn = false
+    @Published var liveSupported = false
+    @Published var lastWasLive = false
+    @Published var aeafLocked = false
 
     // 由界面同步下来的设置
     var flash: FlashSetting = .off
@@ -119,6 +123,8 @@ final class CameraEngine: NSObject, ObservableObject {
             }
             // 允许最高的质量等级，但每张照片自己声明要不要 — 默认只要速度
             self.photoOut.maxPhotoQualityPrioritization = .quality
+            // 实况：静态帧 + 1.5 秒动态片段，系统配对成真正的 Live Photo
+            self.photoOut.isLivePhotoCaptureEnabled = self.photoOut.isLivePhotoCaptureSupported
             if self.session.canAddOutput(self.movieOut) {
                 self.session.addOutput(self.movieOut)
             }
@@ -154,6 +160,7 @@ final class CameraEngine: NSObject, ObservableObject {
                 self.isFront = (position == .front)
                 self.chips = position == .front ? [1.0, 2.0] : (ultra ? [0.5, 1.0, 2.0] : [1.0, 2.0])
                 self.chipActive = chip
+                self.liveSupported = self.photoOut.isLivePhotoCaptureSupported
                 self.isoMin = dev.activeFormat.minISO
                 self.isoMax = min(dev.activeFormat.maxISO, 3200)
                 self.iso = max(self.isoMin, min(self.iso, self.isoMax))
@@ -284,6 +291,10 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func focus(at p: CGPoint) {
         guard let d = device else { return }
+        if aeafLocked {
+            unlockAEAF()
+            return
+        }
         try? d.lockForConfiguration()
         if d.isFocusPointOfInterestSupported {
             d.focusPointOfInterest = p
@@ -354,6 +365,59 @@ final class CameraEngine: NSObject, ObservableObject {
         applyManual()
     }
 
+    // MARK: - 实况
+
+    func toggleLive() {
+        guard liveSupported else {
+            show("这台设备的摄像头不支持实况")
+            return
+        }
+        liveOn.toggle()
+        Haptics.light()
+        show(liveOn ? "实况已开 · 每张带 1.5 秒动态" : "实况已关")
+    }
+
+    // MARK: - AE/AF 锁定
+
+    func lockAEAF(at p: CGPoint) {
+        guard let d = device else { return }
+        try? d.lockForConfiguration()
+        if d.isFocusPointOfInterestSupported {
+            d.focusPointOfInterest = p
+            if d.isFocusModeSupported(.autoFocus) { d.focusMode = .autoFocus }
+        }
+        if d.isExposurePointOfInterestSupported {
+            d.exposurePointOfInterest = p
+            if d.isExposureModeSupported(.autoExpose) { d.exposureMode = .autoExpose }
+        }
+        d.unlockForConfiguration()
+        // 先让相机合一次焦，再把对焦与曝光钉死
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self = self, let d2 = self.device else { return }
+            try? d2.lockForConfiguration()
+            if d2.isFocusModeSupported(.locked) { d2.focusMode = .locked }
+            if d2.isExposureModeSupported(.locked) { d2.exposureMode = .locked }
+            d2.unlockForConfiguration()
+            self.aeafLocked = true
+            self.show("AE/AF 已锁定 · 点一下取景框解开")
+        }
+    }
+
+    func unlockAEAF() {
+        guard let d = device else { return }
+        try? d.lockForConfiguration()
+        if manual {
+            d.unlockForConfiguration()
+            aeafLocked = false
+            applyManual()
+            return
+        }
+        if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+        if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+        d.unlockForConfiguration()
+        aeafLocked = false
+    }
+
     // MARK: - 手电
 
     func setTorch(_ on: Bool) {
@@ -372,21 +436,35 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func capture() {
         guard ready, !movieOut.isRecording else { return }
+        let hevc = photoOut.availablePhotoCodecTypes.contains(.hevc)
         let settings: AVCapturePhotoSettings
-        if photoOut.availablePhotoCodecTypes.contains(.hevc) {
+        if hevc {
             settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
         } else {
             settings = AVCapturePhotoSettings()
         }
-        // 这一行就是「不卡」的关键：默认只要速度，跳过按帧合成的画质优先路径
+        // 不卡的关键：默认只要单帧速度，跳过按帧合成的画质优先路径
         settings.photoQualityPrioritization = (quality == .quality) ? .quality : .speed
-        if let d = device, d.hasFlash {
+
+        // 实况：给这次拍摄一个动态片段的落地路径
+        var liveThis = false
+        if liveOn && photoOut.isLivePhotoCaptureSupported && !burstFiring {
+            let mv = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lumen_live_\(UUID().uuidString).mov")
+            settings.livePhotoMovieFileURL = mv
+            settings.livePhotoVideoCodecType = .hevc
+            liveThis = true
+        }
+
+        if let d = device, d.hasFlash, !liveThis {
+            // 实况和闪光互斥（原生相机同样如此，避免闪光帧与动态片段打架）
             switch flash {
             case .off: settings.flashMode = .off
             case .auto: settings.flashMode = .auto
             case .on: settings.flashMode = .on
             }
         }
+
         if let conn = photoOut.connection(with: .video) {
             if conn.isVideoOrientationSupported { conn.videoOrientation = .portrait }
             if conn.isVideoMirroringSupported {
@@ -394,14 +472,15 @@ final class CameraEngine: NSObject, ObservableObject {
                 conn.isVideoMirrored = (position == .front && mirrorFront)
             }
         }
+
         var holder: PhotoProcessor? = nil
-        let proc = PhotoProcessor { [weak self] data, err in
+        let proc = PhotoProcessor(ext: hevc ? "heic" : "jpg") { [weak self] result, err in
             guard let self = self else { return }
             DispatchQueue.main.async {
                 if let h = holder { self.inflight.removeAll { $0 === h } }
             }
-            if let data = data {
-                self.save(data)
+            if let result = result {
+                self.handleResult(result)
             } else if let err = err {
                 self.show("拍失败了：\(err.localizedDescription)")
             }
@@ -481,27 +560,39 @@ final class CameraEngine: NSObject, ObservableObject {
 
     // MARK: - 存盘
 
-    private func save(_ data: Data) {
+    /// 落盘：实况走「照片 + 配对视频」同一个创建请求，系统才会认成 Live Photo
+    private func handleResult(_ r: CaptureResult) {
         DispatchQueue.main.async { self.busy = true }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] st in
             guard let self = self else { return }
             guard st == .authorized || st == .limited else {
+                try? FileManager.default.removeItem(at: r.photoFile)
+                if let mv = r.movieFile { try? FileManager.default.removeItem(at: mv) }
                 DispatchQueue.main.async {
                     self.busy = false
                     self.show("相册没给权限，照片存不进去")
                 }
                 return
             }
+            let isLive = r.isLive
             PHPhotoLibrary.shared().performChanges({
                 let req = PHAssetCreationRequest.forAsset()
-                req.addResource(with: .photo, data: data, options: nil)
+                let opt = PHAssetResourceCreationOptions()
+                req.addResource(with: .photo, fileURL: r.photoFile, options: opt)
+                if let mv = r.movieFile {
+                    req.addResource(with: .pairedVideo, fileURL: mv, options: opt)
+                }
             }) { ok, err in
+                let thumb = UIImage(contentsOfFile: r.photoFile.path)
+                try? FileManager.default.removeItem(at: r.photoFile)
+                if let mv = r.movieFile { try? FileManager.default.removeItem(at: mv) }
                 DispatchQueue.main.async {
                     self.busy = false
                     if ok {
                         self.shotCount += 1
-                        if let img = UIImage(data: data) { self.lastPhoto = img }
-                        self.show("已存入相册")
+                        self.lastWasLive = isLive
+                        if let t = thumb { self.lastPhoto = t }
+                        self.show(isLive ? "实况已存入相册" : "已存入相册")
                     } else {
                         self.show("保存失败：\(err?.localizedDescription ?? "未知原因")")
                     }

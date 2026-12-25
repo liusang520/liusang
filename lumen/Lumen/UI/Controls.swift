@@ -10,6 +10,7 @@ struct TopBar: View {
     @Binding var grid: Bool
     @Binding var timerSel: Int
     @Binding var showPro: Bool
+    let videoMode: Bool
 
     private var timerText: String {
         timerSel == 0 ? "计时" : "\(timerSel)s"
@@ -47,6 +48,29 @@ struct TopBar: View {
             })
 
             Spacer()
+
+            Button(action: {
+                if videoMode {
+                    cam.show("录像模式下不拍实况")
+                    return
+                }
+                cam.toggleLive()
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: cam.liveOn ? "circle.fill" : "circle")
+                        .font(.system(size: 6, weight: .bold))
+                    Text("LIVE")
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(0.6)
+                }
+                .foregroundColor(cam.liveOn ? Theme.ink : Theme.sub)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(cam.liveOn ? Theme.live : Color.black.opacity(0.34)))
+                .overlay(Capsule().stroke(Color.white.opacity(cam.liveOn ? 0 : 0.12), lineWidth: 0.8))
+                .opacity(videoMode ? 0.35 : 1)
+            }
+            .buttonStyle(.plain)
 
             Button(action: {
                 quality = quality.next
@@ -222,6 +246,7 @@ struct ShutterButton: View {
 struct ThumbButton: View {
     let image: UIImage?
     let count: Int
+    let live: Bool
     let action: () -> Void
 
     var body: some View {
@@ -245,6 +270,17 @@ struct ThumbButton: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(Color.white.opacity(0.22), lineWidth: 0.9)
             )
+            .overlay(alignment: .topLeading) {
+                if live && image != nil {
+                    Text("LIVE")
+                        .font(.system(size: 7, weight: .heavy))
+                        .foregroundColor(Theme.ink)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Theme.live))
+                        .offset(x: -3, y: -3)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if count > 0 {
                     Text("\(count)")

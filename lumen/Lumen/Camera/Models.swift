@@ -56,4 +56,5 @@ enum Theme {
     static let text = Color.white.opacity(0.94)
     static let sub = Color.white.opacity(0.5)
     static let warn = Color(red: 0.96, green: 0.78, blue: 0.32)
+    static let live = Color(red: 0.98, green: 0.78, blue: 0.20)
 }

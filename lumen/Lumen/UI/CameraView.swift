@@ -12,8 +12,12 @@ struct CameraView: View {
     @State private var showReview = false
     @State private var focusPt: CGPoint? = nil
     @State private var focusTick = 0
+    @State private var lockPt: CGPoint? = nil
     @State private var countdown = 0
     @State private var pinchBase: CGFloat = 1
+    @State private var pressAt: Date? = nil
+    @State private var lensFade: Double = 0
+    @State private var shutterFlash = false
 
     @AppStorage("lumen.grid") private var grid = true
     @AppStorage("lumen.mirror") private var mirror = true
@@ -47,6 +51,12 @@ struct CameraView: View {
                     .allowsHitTesting(false)
             }
 
+            if let p = lockPt, cam.aeafLocked {
+                LockReticle()
+                    .position(p)
+                    .allowsHitTesting(false)
+            }
+
             // 操作层
             VStack(spacing: 0) {
                 TopBar(cam: cam,
@@ -54,7 +64,8 @@ struct CameraView: View {
                        quality: $quality,
                        grid: $grid,
                        timerSel: $timerSel,
-                       showPro: $showPro)
+                       showPro: $showPro,
+                       videoMode: mode == .video)
                     .padding(.horizontal, 12)
                     .padding(.top, 54)
 
@@ -83,6 +94,18 @@ struct CameraView: View {
                     .shadow(color: .black.opacity(0.5), radius: 12)
             }
 
+            // 快门黑闪（原生相机那一下）
+            Color.black
+                .opacity(shutterFlash ? 0.52 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            // 切镜头时遮黑，掩掉会话重配的一瞬
+            Color.black
+                .opacity(lensFade)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
             if !cam.toast.isEmpty {
                 VStack {
                     Spacer()
@@ -99,20 +122,25 @@ struct CameraView: View {
         }
         .background(Color.black)
         .sheet(isPresented: $showReview) {
-            PhotoReview(image: cam.lastPhoto)
+            PhotoReview(image: cam.lastPhoto, live: cam.lastWasLive)
         }
         .onAppear {
             cam.flash = flash
             cam.quality = quality
             cam.mirrorFront = mirror
             cam.start()
+            UIApplication.shared.isIdleTimerDisabled = true
         }
-        .onDisappear { cam.stop() }
+        .onDisappear {
+            cam.stop()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onChange(of: mirror) { v in cam.mirrorFront = v }
         .onChange(of: mode) { m in
             if m == .video { cam.setTorch(false) }
             showPro = false
             cam.applyPreset(video: m == .video)
+            clearLock()
         }
     }
 
@@ -125,13 +153,19 @@ struct CameraView: View {
             ZoomChips(chips: cam.chips,
                       active: cam.chipActive,
                       zoomFactor: cam.zoom) { v in
+                if v != cam.chipActive {
+                    fadeLens()
+                }
+                clearLock()
                 cam.selectChip(v)
                 pinchBase = CGFloat(max(1.0, v))
                 Haptics.light()
             }
 
             HStack {
-                ThumbButton(image: cam.lastPhoto, count: cam.shotCount) {
+                ThumbButton(image: cam.lastPhoto,
+                            count: cam.shotCount,
+                            live: cam.lastWasLive) {
                     if cam.lastPhoto != nil { showReview = true }
                 }
                 .frame(width: 56, alignment: .leading)
@@ -152,6 +186,8 @@ struct CameraView: View {
                 Spacer()
 
                 Button(action: {
+                    clearLock()
+                    fadeLens()
                     cam.flip()
                     pinchBase = 1
                     Haptics.tap()
@@ -175,8 +211,31 @@ struct CameraView: View {
 
     private var tapGesture: some Gesture {
         DragGesture(minimumDistance: 0)
+            .onChanged { _ in
+                if pressAt == nil { pressAt = Date() }
+            }
             .onEnded { v in
+                let held = pressAt.map { Date().timeIntervalSince($0) } ?? 0
+                pressAt = nil
                 guard !showPro, cam.ready else { return }
+
+                if held >= 0.45 {
+                    // 长按：AE/AF 锁定
+                    lockPt = v.location
+                    focusPt = nil
+                    if let l = cam.proxy.layer {
+                        cam.lockAEAF(at: l.captureDevicePointConverted(fromLayerPoint: v.location))
+                    }
+                    Haptics.ok()
+                    return
+                }
+
+                if cam.aeafLocked {
+                    clearLock()
+                    Haptics.light()
+                    return
+                }
+
                 focusPt = v.location
                 if let l = cam.proxy.layer {
                     cam.focus(at: l.captureDevicePointConverted(fromLayerPoint: v.location))
@@ -212,6 +271,7 @@ struct CameraView: View {
             countdown = timerSel
             tickCountdown()
         } else {
+            pulseShutter()
             cam.capture()
             Haptics.tap()
         }
@@ -225,10 +285,32 @@ struct CameraView: View {
             if countdown > 0 {
                 tickCountdown()
             } else {
+                pulseShutter()
                 cam.capture()
                 Haptics.ok()
             }
         }
+    }
+
+    // MARK: - 小动作
+
+    private func pulseShutter() {
+        shutterFlash = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            withAnimation(.easeOut(duration: 0.16)) { shutterFlash = false }
+        }
+    }
+
+    private func fadeLens() {
+        lensFade = 0.92
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            withAnimation(.easeOut(duration: 0.22)) { lensFade = 0 }
+        }
+    }
+
+    private func clearLock() {
+        lockPt = nil
+        cam.unlockAEAF()
     }
 
     // MARK: - 权限层
