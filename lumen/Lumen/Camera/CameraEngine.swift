@@ -157,9 +157,8 @@ final class CameraEngine: NSObject, ObservableObject {
                 if let best = CameraEngine.bestPhotoDimension(dev) {
                     self.photoOut.maxPhotoDimensions = best
                 }
-            } else {
-                self.photoOut.isHighResolutionPhotoEnabled = true
             }
+            // iOS 15 没有 maxPhotoDimensions，满分辨率在每张 settings 上声明（见 capture）
             let flash = dev.hasFlash
             let torch = dev.hasTorch
             let uhd = CameraEngine.canShoot4K(dev)
@@ -521,6 +520,11 @@ final class CameraEngine: NSObject, ObservableObject {
         }
         // 不卡的关键：默认只要单帧速度，跳过按帧合成的画质优先路径
         settings.photoQualityPrioritization = quality.prioritization
+        if #available(iOS 16.0, *) {
+            // 分辨率由 output 的 maxPhotoDimensions 决定
+        } else {
+            settings.isHighResolutionPhotoEnabled = true
+        }
 
         // 实况：给这次拍摄一个动态片段的落地路径
         var liveThis = false
