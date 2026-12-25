@@ -16,17 +16,21 @@ struct TopBar: View {
         timerSel == 0 ? "计时" : "\(timerSel)s"
     }
 
+    private var u: CGFloat { DeviceProfile.scale }
+
     var body: some View {
         HStack(spacing: 8) {
-            SymbolButton(symbol: flash.symbol,
-                         fallback: flash.rawValue,
-                         active: flash != .off,
-                         action: {
-                flash = flash.next
-                cam.flash = flash
-                cam.show(flash.label)
-                Haptics.light()
-            })
+            if cam.hasFlash {
+                SymbolButton(symbol: flash.symbol,
+                             fallback: flash.rawValue,
+                             active: flash != .off,
+                             action: {
+                    flash = flash.next
+                    cam.flash = flash
+                    cam.show(flash.label)
+                    Haptics.light()
+                })
+            }
 
             SymbolButton(symbol: "timer",
                          fallback: timerText,
@@ -58,14 +62,14 @@ struct TopBar: View {
             }) {
                 HStack(spacing: 4) {
                     Image(systemName: cam.liveOn ? "circle.fill" : "circle")
-                        .font(.system(size: 6, weight: .bold))
+                        .font(.system(size: 6 * u, weight: .bold))
                     Text("LIVE")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 11 * u, weight: .bold))
                         .tracking(0.6)
                 }
                 .foregroundColor(cam.liveOn ? Theme.ink : Theme.sub)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 8 * u)
+                .padding(.vertical, 5 * u)
                 .background(Capsule().fill(cam.liveOn ? Theme.live : Color.black.opacity(0.34)))
                 .overlay(Capsule().stroke(Color.white.opacity(cam.liveOn ? 0 : 0.12), lineWidth: 0.8))
                 .opacity(videoMode ? 0.35 : 1)
@@ -83,15 +87,30 @@ struct TopBar: View {
                         .fill(quality == .fast ? Theme.mint : Theme.warn)
                         .frame(width: 5, height: 5)
                     Text(quality.rawValue)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 12 * u, weight: .semibold))
                         .foregroundColor(Theme.text)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.34)))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.10), lineWidth: 0.8))
+                .padding(.horizontal, 9 * u)
+                .padding(.vertical, 6 * u)
+                .background(RoundedRectangle(cornerRadius: 8 * u).fill(Color.black.opacity(0.34)))
+                .overlay(RoundedRectangle(cornerRadius: 8 * u).stroke(Color.white.opacity(0.10), lineWidth: 0.8))
             }
             .buttonStyle(.plain)
+
+            if videoMode && cam.supports4K {
+                Button(action: { cam.toggle4K() }) {
+                    Text("4K")
+                        .font(.system(size: 11 * u, weight: .heavy))
+                        .foregroundColor(cam.video4K ? Theme.ink : Theme.text)
+                        .padding(.horizontal, 8 * u)
+                        .padding(.vertical, 6 * u)
+                        .background(RoundedRectangle(cornerRadius: 8 * u)
+                            .fill(cam.video4K ? Theme.mint : Color.black.opacity(0.34)))
+                        .overlay(RoundedRectangle(cornerRadius: 8 * u)
+                            .stroke(Color.white.opacity(cam.video4K ? 0 : 0.10), lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+            }
 
             SymbolButton(symbol: "slider.horizontal.3",
                          fallback: "手动",
@@ -112,16 +131,18 @@ struct ZoomChips: View {
     let zoomFactor: CGFloat
     let action: (Double) -> Void
 
+    private var u: CGFloat { DeviceProfile.scale }
+
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 4 * u) {
             ForEach(chips, id: \.self) { v in
                 Button(action: { action(v) }) {
                     Text(label(v))
-                        .font(.system(size: v == active ? 12 : 11,
+                        .font(.system(size: (v == active ? 12 : 11) * u,
                                       weight: .semibold,
                                       design: .rounded))
                         .foregroundColor(v == active ? Theme.ink : Theme.text)
-                        .frame(width: v == active ? 34 : 30, height: 26)
+                        .frame(width: (v == active ? 34 : 30) * u, height: 26 * u)
                         .background(
                             Circle()
                                 .fill(v == active ? Theme.mint : Color.black.opacity(0.4))
@@ -154,15 +175,17 @@ struct ZoomChips: View {
 struct ModeBar: View {
     @Binding var mode: CaptureMode
 
+    private var u: CGFloat { DeviceProfile.scale }
+
     var body: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 18 * u) {
             ForEach(CaptureMode.allCases) { m in
                 Button(action: {
                     mode = m
                     Haptics.light()
                 }) {
                     Text(m.rawValue)
-                        .font(.system(size: mode == m ? 14 : 12,
+                        .font(.system(size: (mode == m ? 14 : 12) * u,
                                       weight: mode == m ? .bold : .medium))
                         .foregroundColor(mode == m ? Theme.mint : Theme.sub)
                 }
@@ -185,24 +208,26 @@ struct ShutterButton: View {
     @State private var pressAt: Date? = nil
     @State private var armed = false
 
+    private var u: CGFloat { DeviceProfile.scale }
+
     var body: some View {
         ZStack {
             Circle()
                 .stroke(Color.white.opacity(0.30), lineWidth: 3)
-                .frame(width: 80, height: 80)
+                .frame(width: 80 * u, height: 80 * u)
             if recording {
-                RoundedRectangle(cornerRadius: 7)
+                RoundedRectangle(cornerRadius: 7 * u)
                     .fill(Color(red: 0.90, green: 0.24, blue: 0.22))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 30 * u, height: 30 * u)
             } else {
                 Circle()
                     .fill(Color.white)
-                    .frame(width: 65, height: 65)
+                    .frame(width: 65 * u, height: 65 * u)
             }
             Circle()
                 .stroke(recording ? Color(red: 0.90, green: 0.24, blue: 0.22) : Color.black.opacity(0.12),
                         lineWidth: 1)
-                .frame(width: 65, height: 65)
+                .frame(width: 65 * u, height: 65 * u)
         }
         .opacity(enabled ? 1.0 : 0.4)
         .contentShape(Circle())
@@ -249,6 +274,8 @@ struct ThumbButton: View {
     let live: Bool
     let action: () -> Void
 
+    private var u: CGFloat { DeviceProfile.scale }
+
     var body: some View {
         Button(action: action) {
             ZStack {
@@ -265,7 +292,7 @@ struct ThumbButton: View {
                         .foregroundColor(Theme.sub)
                 }
             }
-            .frame(width: 46, height: 46)
+            .frame(width: 46 * u, height: 46 * u)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(Color.white.opacity(0.22), lineWidth: 0.9)

@@ -7,9 +7,10 @@ final class PreviewContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // 竖屏拍摄：预览层跟着屏幕走，不做任何滤镜
+        // 预览层跟着界面方向走（iPad 横屏也对），不做任何滤镜
         if let conn = previewLayer.connection, conn.isVideoOrientationSupported {
-            conn.videoOrientation = .portrait
+            let want = DeviceProfile.videoOrientation
+            if conn.videoOrientation != want { conn.videoOrientation = want }
         }
         previewLayer.frame = bounds
     }

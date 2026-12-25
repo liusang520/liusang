@@ -23,6 +23,13 @@ struct CameraView: View {
     @AppStorage("lumen.mirror") private var mirror = true
     @AppStorage("lumen.timer") private var timerSel = 0
 
+    // iPad 上控件整体放大、内容居中限宽；iPhone 保持原样
+    private var u: CGFloat { DeviceProfile.scale }
+    private var topPad: CGFloat {
+        if DeviceProfile.isLandscape && DeviceProfile.isPad { return 14 }
+        return DeviceProfile.isPad ? 30 : 54
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -66,8 +73,9 @@ struct CameraView: View {
                        timerSel: $timerSel,
                        showPro: $showPro,
                        videoMode: mode == .video)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 54)
+                    .padding(.horizontal, 12 * u)
+                    .padding(.top, topPad)
+                    .frame(maxWidth: DeviceProfile.contentWidth)
 
                 if cam.recording {
                     RecordBadge(seconds: cam.recSeconds)
@@ -78,13 +86,14 @@ struct CameraView: View {
 
                 if showPro {
                     ProPanel(cam: cam)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 10 * u)
                         .padding(.bottom, 8)
+                        .frame(maxWidth: DeviceProfile.contentWidth)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
                 bottomBar
-                    .padding(.bottom, 22)
+                    .padding(.bottom, DeviceProfile.isPad ? 26 : 22)
             }
 
             if countdown > 0 {
@@ -168,7 +177,7 @@ struct CameraView: View {
                             live: cam.lastWasLive) {
                     if cam.lastPhoto != nil { showReview = true }
                 }
-                .frame(width: 56, alignment: .leading)
+                .frame(width: 56 * u, alignment: .leading)
 
                 Spacer()
 
@@ -181,7 +190,7 @@ struct CameraView: View {
                 } onHoldEnd: {
                     cam.stopBurst()
                 }
-                .frame(width: 88)
+                .frame(width: 88 * u)
 
                 Spacer()
 
@@ -193,18 +202,20 @@ struct CameraView: View {
                     Haptics.tap()
                 }) {
                     ZStack {
-                        Circle().fill(Color.black.opacity(0.4)).frame(width: 46, height: 46)
+                        Circle().fill(Color.black.opacity(0.4)).frame(width: 46 * u, height: 46 * u)
                         Image(systemName: "arrow.triangle.2.circlepath.camera")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 17 * u, weight: .medium))
                             .foregroundColor(Theme.text)
                     }
                     .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.9))
                 }
                 .buttonStyle(.plain)
-                .frame(width: 56, alignment: .trailing)
+                .frame(width: 56 * u, alignment: .trailing)
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, 26 * u)
+            .frame(maxWidth: DeviceProfile.contentWidth)
         }
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - 手势

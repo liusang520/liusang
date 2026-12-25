@@ -41,6 +41,11 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var liveSupported = false
     @Published var lastWasLive = false
     @Published var aeafLocked = false
+    // 机型能力：iPad Pro 2017 这一类没有闪光灯、没有超广角，但有 4K
+    @Published var hasFlash = false
+    @Published var hasTorch = false
+    @Published var supports4K = false
+    @Published var video4K = false
 
     // 由界面同步下来的设置
     var flash: FlashSetting = .off
@@ -146,6 +151,14 @@ final class CameraEngine: NSObject, ObservableObject {
             self.device = dev
             self.position = position
             self.tune(dev)
+            let flash = dev.hasFlash
+            let torch = dev.hasTorch
+            // 按设备格式判断能不能 4K（比问 session 预设可靠，不受当前配置影响）
+            let uhd = dev.formats.contains { f in
+                let dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                return dim.width >= 3840 && dim.height >= 2160
+                    && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 29.9 }
+            }
 
             self.session.commitConfiguration()
             if !self.session.isRunning {
@@ -161,6 +174,9 @@ final class CameraEngine: NSObject, ObservableObject {
                 self.chips = position == .front ? [1.0, 2.0] : (ultra ? [0.5, 1.0, 2.0] : [1.0, 2.0])
                 self.chipActive = chip
                 self.liveSupported = self.photoOut.isLivePhotoCaptureSupported
+                self.hasFlash = flash
+                self.hasTorch = torch
+                self.supports4K = uhd
                 self.isoMin = dev.activeFormat.minISO
                 self.isoMax = min(dev.activeFormat.maxISO, 3200)
                 self.iso = max(self.isoMin, min(self.iso, self.isoMax))
@@ -212,7 +228,13 @@ final class CameraEngine: NSObject, ObservableObject {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.session.beginConfiguration()
-            self.session.sessionPreset = video ? .high : .photo
+            if video {
+                // 能上 4K 就上（iPad Pro 2017 的 12MP 主摄支持 4K30）
+                let want4K = self.video4K && self.session.canSetSessionPreset(.hd4K3840x2160)
+                self.session.sessionPreset = want4K ? .hd4K3840x2160 : .high
+            } else {
+                self.session.sessionPreset = .photo
+            }
             self.session.commitConfiguration()
         }
     }
@@ -377,6 +399,19 @@ final class CameraEngine: NSObject, ObservableObject {
         show(liveOn ? "实况已开 · 每张带 1.5 秒动态" : "实况已关")
     }
 
+    // MARK: - 4K
+
+    func toggle4K() {
+        guard supports4K else {
+            show("这台机器不支持 4K 录像")
+            return
+        }
+        video4K.toggle()
+        Haptics.light()
+        show(video4K ? "录像切到 4K/30" : "录像切回 1080p/30")
+        applyPreset(video: true)
+    }
+
     // MARK: - AE/AF 锁定
 
     func lockAEAF(at p: CGPoint) {
@@ -466,7 +501,7 @@ final class CameraEngine: NSObject, ObservableObject {
         }
 
         if let conn = photoOut.connection(with: .video) {
-            if conn.isVideoOrientationSupported { conn.videoOrientation = .portrait }
+            if conn.isVideoOrientationSupported { conn.videoOrientation = DeviceProfile.videoOrientation }
             if conn.isVideoMirroringSupported {
                 conn.automaticallyAdjustsVideoMirroring = false
                 conn.isVideoMirrored = (position == .front && mirrorFront)
@@ -526,7 +561,7 @@ final class CameraEngine: NSObject, ObservableObject {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("lumen_\(Int(Date().timeIntervalSince1970)).mov")
         if let conn = movieOut.connection(with: .video) {
-            if conn.isVideoOrientationSupported { conn.videoOrientation = .portrait }
+            if conn.isVideoOrientationSupported { conn.videoOrientation = DeviceProfile.videoOrientation }
             if conn.isVideoMirroringSupported {
                 conn.automaticallyAdjustsVideoMirroring = false
                 conn.isVideoMirrored = (position == .front && mirrorFront)

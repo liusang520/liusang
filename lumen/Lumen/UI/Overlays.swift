@@ -123,26 +123,28 @@ struct SymbolButton: View {
         UIImage(systemName: symbol) != nil
     }
 
+    private var u: CGFloat { DeviceProfile.scale }
+
     var body: some View {
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 Group {
                     if hasSymbol {
                         Image(systemName: symbol)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 16 * u, weight: .semibold))
                     } else {
                         Text(fallback)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11 * u, weight: .semibold))
                     }
                 }
                 .foregroundColor(active ? Theme.ink : Theme.text)
-                .frame(width: 38, height: 30)
+                .frame(width: 38 * u, height: 30 * u)
                 .background(
-                    RoundedRectangle(cornerRadius: 9)
+                    RoundedRectangle(cornerRadius: 9 * u)
                         .fill(active ? Theme.mint : Color.black.opacity(0.34))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9)
+                    RoundedRectangle(cornerRadius: 9 * u)
                         .stroke(Color.white.opacity(active ? 0 : 0.10), lineWidth: 0.8)
                 )
 
