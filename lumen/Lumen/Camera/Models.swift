@@ -50,7 +50,7 @@ enum QualityMode: String, CaseIterable, Identifiable {
     }
 
     /// 直接交给系统的合成等级
-    var prioritization: AVCapturePhotoQualityPrioritization {
+    var prioritization: AVCapturePhotoOutput.QualityPrioritization {
         switch self {
         case .fast: return .speed
         case .balanced: return .balanced

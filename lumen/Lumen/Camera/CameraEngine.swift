@@ -154,9 +154,7 @@ final class CameraEngine: NSObject, ObservableObject {
             self.tune(dev)
             // 成片先保住满分辨率：12MP 就按 12MP 出，不偷偷降到 4:3 小图
             if #available(iOS 16.0, *) {
-                if let best = dev.activeFormat.supportedMaxPhotoDimensions.max(by: {
-                    Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
-                }) {
+                if let best = CameraEngine.bestPhotoDimension(dev) {
                     self.photoOut.maxPhotoDimensions = best
                 }
             } else {
@@ -164,12 +162,7 @@ final class CameraEngine: NSObject, ObservableObject {
             }
             let flash = dev.hasFlash
             let torch = dev.hasTorch
-            // 按设备格式判断能不能 4K（比问 session 预设可靠，不受当前配置影响）
-            let uhd = dev.formats.contains { f in
-                let dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-                return dim.width >= 3840 && dim.height >= 2160
-                    && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 29.9 }
-            }
+            let uhd = CameraEngine.canShoot4K(dev)
 
             self.session.commitConfiguration()
             if !self.session.isRunning {
@@ -204,6 +197,31 @@ final class CameraEngine: NSObject, ObservableObject {
         return !d.devices.isEmpty
     }
 
+    /// 设备能给到的最大照片尺寸（iOS 16+）
+    @available(iOS 16.0, *)
+    private static func bestPhotoDimension(_ d: AVCaptureDevice) -> CMVideoDimensions? {
+        var best: CMVideoDimensions?
+        for dim in d.activeFormat.supportedMaxPhotoDimensions {
+            guard let cur = best else { best = dim; continue }
+            if Int(dim.width) * Int(dim.height) > Int(cur.width) * Int(cur.height) {
+                best = dim
+            }
+        }
+        return best
+    }
+
+    /// 这台机器的格式里有没有 4K/30 以上
+    private static func canShoot4K(_ d: AVCaptureDevice) -> Bool {
+        for f in d.formats {
+            let dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            guard dim.width >= 3840, dim.height >= 2160 else { continue }
+            for r in f.videoSupportedFrameRateRanges where r.maxFrameRate >= 29.9 {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func pickDevice(position: AVCaptureDevice.Position, lens: LensKind) -> AVCaptureDevice? {
         var types: [AVCaptureDevice.DeviceType] = []
         if position == .front {
@@ -226,8 +244,8 @@ final class CameraEngine: NSObject, ObservableObject {
     private func tune(_ d: AVCaptureDevice) {
         try? d.lockForConfiguration()
         // 支持 P3 就开到 P3，颜色不灰不塌
-        if d.activeFormat.supportedColorSpaces.contains(.P3) {
-            d.activeColorSpace = .P3
+        if d.activeFormat.supportedColorSpaces.contains(.P3_D65) {
+            d.activeColorSpace = .P3_D65
         }
         if d.isSmoothAutoFocusSupported { d.isSmoothAutoFocusEnabled = true }
         if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
