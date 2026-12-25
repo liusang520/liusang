@@ -1,0 +1,86 @@
+name: 打包 iOS 未签名 ipa（轻摄相机）
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "lumen/**"
+      - ".github/workflows/ios-camera.yml"
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 环境自检
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+          sw_vers
+
+      - name: 安装 XcodeGen
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 生成 Xcode 工程
+        working-directory: lumen
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          ls -la
+          xcodebuild -list -project Lumen.xcodeproj
+
+      - name: 编译（不签名）
+        working-directory: lumen
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Lumen.xcodeproj \
+            -scheme Lumen \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: 打包 ipa
+        working-directory: lumen
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/Lumen.app"
+          ls -l "$APP"
+          VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          echo "版本 $VER / $BID"
+          /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP/Info.plist"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "Lumen-${VER}-unsigned.ipa" Payload
+          ls -l *.ipa
+          echo "IPA=lumen/Lumen-${VER}-unsigned.ipa" >> "$GITHUB_ENV"
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-unsigned-ipa
+          path: lumen/*.ipa
+          if-no-files-found: error
+
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-build-log
+          path: |
+            lumen/build.log
+            lumen/Lumen.xcodeproj/project.pbxproj
+          if-no-files-found: ignore
