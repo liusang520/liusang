@@ -79,7 +79,7 @@ struct TopBar: View {
             Button(action: {
                 quality = quality.next
                 cam.quality = quality
-                cam.show(quality == .fast ? "极速：按下就拍，不做多帧合成" : "画质：多帧合成，出片会慢一点")
+                cam.show(quality.note)
                 Haptics.light()
             }) {
                 HStack(spacing: 4) {

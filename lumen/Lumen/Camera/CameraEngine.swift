@@ -46,6 +46,7 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var hasTorch = false
     @Published var supports4K = false
     @Published var video4K = false
+    @Published var sharpen = false
 
     // 由界面同步下来的设置
     var flash: FlashSetting = .off
@@ -151,6 +152,16 @@ final class CameraEngine: NSObject, ObservableObject {
             self.device = dev
             self.position = position
             self.tune(dev)
+            // 成片先保住满分辨率：12MP 就按 12MP 出，不偷偷降到 4:3 小图
+            if #available(iOS 16.0, *) {
+                if let best = dev.activeFormat.supportedMaxPhotoDimensions.max(by: {
+                    Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
+                }) {
+                    self.photoOut.maxPhotoDimensions = best
+                }
+            } else {
+                self.photoOut.isHighResolutionPhotoEnabled = true
+            }
             let flash = dev.hasFlash
             let torch = dev.hasTorch
             // 按设备格式判断能不能 4K（比问 session 预设可靠，不受当前配置影响）
@@ -214,6 +225,10 @@ final class CameraEngine: NSObject, ObservableObject {
     /// 摄像头的固定设置：连续的自动对焦/曝光/白平衡，不需要逐帧干预
     private func tune(_ d: AVCaptureDevice) {
         try? d.lockForConfiguration()
+        // 支持 P3 就开到 P3，颜色不灰不塌
+        if d.activeFormat.supportedColorSpaces.contains(.P3) {
+            d.activeColorSpace = .P3
+        }
         if d.isSmoothAutoFocusSupported { d.isSmoothAutoFocusEnabled = true }
         if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
         if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
@@ -399,6 +414,14 @@ final class CameraEngine: NSObject, ObservableObject {
         show(liveOn ? "实况已开 · 每张带 1.5 秒动态" : "实况已关")
     }
 
+    // MARK: - 锐化
+
+    func toggleSharpen() {
+        sharpen.toggle()
+        Haptics.light()
+        show(sharpen ? "锐化已开：画质模式出片更利（实况不生效）" : "锐化已关")
+    }
+
     // MARK: - 4K
 
     func toggle4K() {
@@ -479,7 +502,7 @@ final class CameraEngine: NSObject, ObservableObject {
             settings = AVCapturePhotoSettings()
         }
         // 不卡的关键：默认只要单帧速度，跳过按帧合成的画质优先路径
-        settings.photoQualityPrioritization = (quality == .quality) ? .quality : .speed
+        settings.photoQualityPrioritization = quality.prioritization
 
         // 实况：给这次拍摄一个动态片段的落地路径
         var liveThis = false
@@ -561,6 +584,9 @@ final class CameraEngine: NSObject, ObservableObject {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("lumen_\(Int(Date().timeIntervalSince1970)).mov")
         if let conn = movieOut.connection(with: .video) {
+            if conn.isVideoStabilizationSupported {
+                conn.preferredVideoStabilizationMode = .cinematic
+            }
             if conn.isVideoOrientationSupported { conn.videoOrientation = DeviceProfile.videoOrientation }
             if conn.isVideoMirroringSupported {
                 conn.automaticallyAdjustsVideoMirroring = false
@@ -610,15 +636,22 @@ final class CameraEngine: NSObject, ObservableObject {
                 return
             }
             let isLive = r.isLive
+            // 锐化只动「单张照片」：实况要保住配对元数据，重编码会拆散配对
+            let wantSharpen = self.sharpen && !isLive
+            var photoURL = r.photoFile
+            if wantSharpen, let sharp = PhotoEnhancer.sharpened(from: r.photoFile) {
+                photoURL = sharp
+            }
             PHPhotoLibrary.shared().performChanges({
                 let req = PHAssetCreationRequest.forAsset()
                 let opt = PHAssetResourceCreationOptions()
-                req.addResource(with: .photo, fileURL: r.photoFile, options: opt)
+                req.addResource(with: .photo, fileURL: photoURL, options: opt)
                 if let mv = r.movieFile {
                     req.addResource(with: .pairedVideo, fileURL: mv, options: opt)
                 }
             }) { ok, err in
-                let thumb = UIImage(contentsOfFile: r.photoFile.path)
+                let thumb = UIImage(contentsOfFile: photoURL.path)
+                if photoURL != r.photoFile { try? FileManager.default.removeItem(at: photoURL) }
                 try? FileManager.default.removeItem(at: r.photoFile)
                 if let mv = r.movieFile { try? FileManager.default.removeItem(at: mv) }
                 DispatchQueue.main.async {

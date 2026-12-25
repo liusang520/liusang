@@ -37,9 +37,34 @@ enum FlashSetting: String, CaseIterable, Identifiable {
 
 enum QualityMode: String, CaseIterable, Identifiable {
     case fast = "极速"
+    case balanced = "均衡"
     case quality = "画质"
     var id: String { rawValue }
-    var next: QualityMode { self == .fast ? .quality : .fast }
+
+    var next: QualityMode {
+        switch self {
+        case .fast: return .balanced
+        case .balanced: return .quality
+        case .quality: return .fast
+        }
+    }
+
+    /// 直接交给系统的合成等级
+    var prioritization: AVCapturePhotoQualityPrioritization {
+        switch self {
+        case .fast: return .speed
+        case .balanced: return .balanced
+        case .quality: return .quality
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .fast: return "极速：单帧直出，按下就拍"
+        case .balanced: return "均衡：少量多帧，速度与画质折中"
+        case .quality: return "画质：多帧合成，最细但慢一点"
+        }
+    }
 }
 
 enum LensKind {

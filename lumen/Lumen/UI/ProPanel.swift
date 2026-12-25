@@ -40,6 +40,26 @@ struct ProPanel: View {
                 .buttonStyle(.plain)
             }
 
+            HStack(spacing: 10) {
+                Text("锐化")
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.sub)
+                Toggle("", isOn: Binding(
+                    get: { cam.sharpen },
+                    set: { _ in cam.toggleSharpen() }
+                ))
+                .labelsHidden()
+                .toggleStyle(SwitchToggleStyle(tint: Theme.mint))
+                .scaleEffect(0.78)
+                Text("单张更利")
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.sub)
+                Spacer()
+                Text("实况时不生效")
+                    .font(.system(size: 10))
+                    .foregroundColor(Theme.sub.opacity(0.8))
+            }
+
             if !cam.manual {
                 row(title: "曝光补偿",
                     value: String(format: "%+.1f", cam.ev),
