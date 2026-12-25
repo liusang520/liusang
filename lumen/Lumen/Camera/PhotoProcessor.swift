@@ -10,7 +10,6 @@ struct CaptureResult {
 
 final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
-    private let ext: String
     private let done: (CaptureResult?, Error?) -> Void
 
     private var photoFile: URL?
@@ -18,9 +17,19 @@ final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var failure: Error?
     private var finished = false
 
-    init(ext: String, done: @escaping (CaptureResult?, Error?) -> Void) {
-        self.ext = ext
+    init(done: @escaping (CaptureResult?, Error?) -> Void) {
         self.done = done
+    }
+
+    /// 按文件头判断真实类型：ftyp 开头是 HEIC，FFD8 开头是 JPEG
+    /// （扩展名和真实数据对不上时，相册写入会出问题）
+    static func ext(for data: Data) -> String {
+        let head = [UInt8](data.prefix(12))
+        if head.count >= 8,
+           head[4] == 0x66, head[5] == 0x74, head[6] == 0x79, head[7] == 0x70 {
+            return "heic"
+        }
+        return "jpg"
     }
 
     private func fail(_ e: Error) {
@@ -41,7 +50,7 @@ final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lumen_\(UUID().uuidString).\(ext)")
+            .appendingPathComponent("lumen_\(UUID().uuidString).\(PhotoProcessor.ext(for: data))")
         do {
             try data.write(to: url)
             photoFile = url

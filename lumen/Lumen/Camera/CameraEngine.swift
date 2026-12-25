@@ -129,10 +129,9 @@ final class CameraEngine: NSObject, ObservableObject {
             }
             // 允许最高的质量等级，但每张照片自己声明要不要 — 默认只要速度
             self.photoOut.maxPhotoQualityPrioritization = .quality
-            // 实况：静态帧 + 1.5 秒动态片段，系统配对成真正的 Live Photo
-            self.photoOut.isLivePhotoCaptureEnabled = self.photoOut.isLivePhotoCaptureSupported
-            if self.session.canAddOutput(self.movieOut) {
-                self.session.addOutput(self.movieOut)
+            // 录像输出只在录像模式挂上：它和实况抢同一套资源，常驻会让部分机型判定「不支持实况」
+            if self.session.outputs.contains(self.movieOut) {
+                self.session.removeOutput(self.movieOut)
             }
 
             let wantLens: LensKind = (position == .back && chip < 0.75) ? .ultraWide : .wide
@@ -152,18 +151,22 @@ final class CameraEngine: NSObject, ObservableObject {
             self.device = dev
             self.position = position
             self.tune(dev)
-            // 成片先保住满分辨率：12MP 就按 12MP 出，不偷偷降到 4:3 小图
-            if #available(iOS 16.0, *) {
-                if let best = CameraEngine.bestPhotoDimension(dev) {
-                    self.photoOut.maxPhotoDimensions = best
-                }
-            }
-            // iOS 15 没有 maxPhotoDimensions，满分辨率在每张 settings 上声明（见 capture）
+            // 实况必须在 input 已经挂上之后判断，否则某些机型会误报不支持
+            self.photoOut.isLivePhotoCaptureEnabled = self.photoOut.isLivePhotoCaptureSupported
+            Crumbs.mark("configure.done")
             let flash = dev.hasFlash
             let torch = dev.hasTorch
             let uhd = CameraEngine.canShoot4K(dev)
 
             self.session.commitConfiguration()
+
+            // commit 之后再校准一次：有些机型要到 input/输出都挂稳了才认「支持实况」
+            if self.photoOut.isLivePhotoCaptureSupported && !self.photoOut.isLivePhotoCaptureEnabled {
+                self.session.beginConfiguration()
+                self.photoOut.isLivePhotoCaptureEnabled = true
+                self.session.commitConfiguration()
+            }
+
             if !self.session.isRunning {
                 self.session.startRunning()
             }
@@ -177,6 +180,7 @@ final class CameraEngine: NSObject, ObservableObject {
                 self.chips = position == .front ? [1.0, 2.0] : (ultra ? [0.5, 1.0, 2.0] : [1.0, 2.0])
                 self.chipActive = chip
                 self.liveSupported = self.photoOut.isLivePhotoCaptureSupported
+                if !self.liveSupported { self.liveOn = false }
                 self.hasFlash = flash
                 self.hasTorch = torch
                 self.supports4K = uhd
@@ -194,19 +198,6 @@ final class CameraEngine: NSObject, ObservableObject {
                                                  mediaType: .video,
                                                  position: .back)
         return !d.devices.isEmpty
-    }
-
-    /// 设备能给到的最大照片尺寸（iOS 16+）
-    @available(iOS 16.0, *)
-    private static func bestPhotoDimension(_ d: AVCaptureDevice) -> CMVideoDimensions? {
-        var best: CMVideoDimensions?
-        for dim in d.activeFormat.supportedMaxPhotoDimensions {
-            guard let cur = best else { best = dim; continue }
-            if Int(dim.width) * Int(dim.height) > Int(cur.width) * Int(cur.height) {
-                best = dim
-            }
-        }
-        return best
     }
 
     /// 这台机器的格式里有没有 4K/30 以上
@@ -259,15 +250,39 @@ final class CameraEngine: NSObject, ObservableObject {
     func applyPreset(video: Bool) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            if self.movieOut.isRecording { self.movieOut.stopRecording() }
             self.session.beginConfiguration()
             if video {
                 // 能上 4K 就上（iPad Pro 2017 的 12MP 主摄支持 4K30）
+                if self.session.canAddOutput(self.movieOut),
+                   !self.session.outputs.contains(self.movieOut) {
+                    self.session.addOutput(self.movieOut)
+                }
+                self.photoOut.isLivePhotoCaptureEnabled = false
                 let want4K = self.video4K && self.session.canSetSessionPreset(.hd4K3840x2160)
                 self.session.sessionPreset = want4K ? .hd4K3840x2160 : .high
             } else {
+                if self.session.outputs.contains(self.movieOut) {
+                    self.session.removeOutput(self.movieOut)
+                }
                 self.session.sessionPreset = .photo
+                self.photoOut.isLivePhotoCaptureEnabled = self.photoOut.isLivePhotoCaptureSupported
             }
             self.session.commitConfiguration()
+
+            if !video,
+               self.photoOut.isLivePhotoCaptureSupported,
+               !self.photoOut.isLivePhotoCaptureEnabled {
+                self.session.beginConfiguration()
+                self.photoOut.isLivePhotoCaptureEnabled = true
+                self.session.commitConfiguration()
+            }
+
+            let live = self.photoOut.isLivePhotoCaptureSupported
+            DispatchQueue.main.async {
+                self.liveSupported = live
+                if !live { self.liveOn = false }
+            }
         }
     }
 
@@ -510,25 +525,20 @@ final class CameraEngine: NSObject, ObservableObject {
     // MARK: - 拍照
 
     func capture() {
-        guard ready, !movieOut.isRecording else { return }
-        let hevc = photoOut.availablePhotoCodecTypes.contains(.hevc)
-        let settings: AVCapturePhotoSettings
-        if hevc {
-            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
-        } else {
-            settings = AVCapturePhotoSettings()
+        guard ready, !movieOut.isRecording, session.isRunning else { return }
+        guard let videoConn = photoOut.connection(with: .video), videoConn.isEnabled else {
+            show("相机还没就绪，稍等一下")
+            return
         }
+        Crumbs.mark("capture.settings")
+        // 用系统默认 settings（编码由系统按当前格式挑），避免指定 HEVC 时格式不匹配抛异常
+        let settings = AVCapturePhotoSettings()
         // 不卡的关键：默认只要单帧速度，跳过按帧合成的画质优先路径
         settings.photoQualityPrioritization = quality.prioritization
-        if #available(iOS 16.0, *) {
-            // 分辨率由 output 的 maxPhotoDimensions 决定
-        } else {
-            settings.isHighResolutionPhotoEnabled = true
-        }
 
         // 实况：给这次拍摄一个动态片段的落地路径
         var liveThis = false
-        if liveOn && photoOut.isLivePhotoCaptureSupported && !burstFiring {
+        if liveOn && photoOut.isLivePhotoCaptureSupported && photoOut.isLivePhotoCaptureEnabled && !burstFiring {
             let mv = FileManager.default.temporaryDirectory
                 .appendingPathComponent("lumen_live_\(UUID().uuidString).mov")
             settings.livePhotoMovieFileURL = mv
@@ -554,7 +564,7 @@ final class CameraEngine: NSObject, ObservableObject {
         }
 
         var holder: PhotoProcessor? = nil
-        let proc = PhotoProcessor(ext: hevc ? "heic" : "jpg") { [weak self] result, err in
+        let proc = PhotoProcessor { [weak self] result, err in
             guard let self = self else { return }
             DispatchQueue.main.async {
                 if let h = holder { self.inflight.removeAll { $0 === h } }
@@ -567,6 +577,7 @@ final class CameraEngine: NSObject, ObservableObject {
         }
         holder = proc
         inflight.append(proc)
+        Crumbs.mark("capture.fire")
         photoOut.capturePhoto(with: settings, delegate: proc)
     }
 
@@ -602,6 +613,15 @@ final class CameraEngine: NSObject, ObservableObject {
             return
         }
         guard ready, !burstFiring else { return }
+        guard session.outputs.contains(movieOut) else {
+            show("录像还没就绪，再点一下")
+            applyPreset(video: true)
+            return
+        }
+        guard let vConn = movieOut.connection(with: .video), vConn.isEnabled else {
+            show("录像还没就绪，再点一下")
+            return
+        }
         ensureAudio()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("lumen_\(Int(Date().timeIntervalSince1970)).mov")
@@ -645,6 +665,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
     /// 落盘：实况走「照片 + 配对视频」同一个创建请求，系统才会认成 Live Photo
     private func handleResult(_ r: CaptureResult) {
+        Crumbs.mark("save.start")
         DispatchQueue.main.async { self.busy = true }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] st in
             guard let self = self else { return }
@@ -679,6 +700,7 @@ final class CameraEngine: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     self.busy = false
                     if ok {
+                        Crumbs.clear()
                         self.shotCount += 1
                         self.lastWasLive = isLive
                         if let t = thumb { self.lastPhoto = t }

@@ -18,6 +18,7 @@ struct CameraView: View {
     @State private var pressAt: Date? = nil
     @State private var lensFade: Double = 0
     @State private var shutterFlash = false
+    @State private var crumbShown = false
 
     @AppStorage("lumen.grid") private var grid = true
     @AppStorage("lumen.mirror") private var mirror = true
@@ -139,6 +140,10 @@ struct CameraView: View {
             cam.mirrorFront = mirror
             cam.start()
             UIApplication.shared.isIdleTimerDisabled = true
+            if !crumbShown, let last = Crumbs.last() {
+                crumbShown = true
+                cam.show("上次崩在：\(last)")
+            }
         }
         .onDisappear {
             cam.stop()
