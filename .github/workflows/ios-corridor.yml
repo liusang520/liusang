@@ -1,0 +1,84 @@
+name: 打包 iOS 未签名 ipa（镜像回廊）
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "corridor/**"
+      - ".github/workflows/ios-corridor.yml"
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 环境自检
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+          sw_vers
+
+      - name: 安装 XcodeGen
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 生成 Xcode 工程
+        working-directory: corridor
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          ls -la
+          xcodebuild -list -project Corridor.xcodeproj
+
+      - name: 编译（不签名）
+        working-directory: corridor
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Corridor.xcodeproj \
+            -scheme Corridor \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: 打包 ipa
+        working-directory: corridor
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/Corridor.app"
+          ls -l "$APP"
+          VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          ls -l "$APP/tsf-mirror-corridor.html"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "MirrorCorridor-${VER}-unsigned.ipa" Payload
+          ls -l *.ipa
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Corridor-unsigned-ipa
+          path: corridor/*.ipa
+          if-no-files-found: error
+
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Corridor-build-log
+          path: |
+            corridor/build.log
+            corridor/Corridor.xcodeproj/project.pbxproj
+          if-no-files-found: ignore
